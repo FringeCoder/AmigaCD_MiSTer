@@ -18,7 +18,8 @@
 # The core is fitted here, from the commit being released, over several
 # placement seeds in parallel -- the CI form of seed_sweep_both.sh. Only a seed
 # with BOTH worst-case slacks positive is released; if none closes timing,
-# nothing is published.
+# nothing is published -- unless timing_miss_ok, which only a pre-release may
+# set: then the least-bad seed is published, and the notes say it misses.
 #
 #   guard    default branch only; the tag (v<today, UTC> unless given), refused
 #            if it exists; refused if nothing was committed since the previous
@@ -58,6 +59,14 @@ on:
         default: ''
       prerelease:
         description: 'Mark as a pre-release (a build for testing, not for everyone)'
+        type: boolean
+        default: false
+      # A seed that misses timing by tens of picoseconds at the slow 100 C
+      # corner may still run on real hardware; the only way to find out is to
+      # boot one. This lets a pre-release carry such a build, to test that,
+      # without loosening what a full release promises.
+      timing_miss_ok:
+        description: 'Pre-release only: if no seed closes timing, publish the least-bad one anyway (the notes say so)'
         type: boolean
         default: false
       notes:
@@ -102,6 +111,8 @@ jobs:
         env:
           TAG_IN: ${{ inputs.tag }}
           ALLOW_UNCHANGED: ${{ inputs.allow_unchanged }}
+          TIMING_MISS_OK: ${{ inputs.timing_miss_ok }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           set -euo pipefail
           tag="${TAG_IN:-v$(date -u +%Y%m%d)}"
@@ -119,6 +130,10 @@ jobs:
             echo "::error::Nothing has been committed since $prev. Tick allow_unchanged to re-package newer userspace or menu releases with the same core."
             exit 1
           fi
+          if [ "$TIMING_MISS_OK" = "true" ] && [ "$PRERELEASE" != "true" ]; then
+            echo "::error::timing_miss_ok is for pre-releases only: tick prerelease too. A full release must close timing."
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "Releasing $tag from $(git rev-parse --short HEAD), previous ${prev:-none}"
 
@@ -131,7 +146,8 @@ jobs:
     uses: ./.github/workflows/fit.yml
     with:
       seeds: ${{ inputs.seeds }}
-      require_timing: true
+      # The guard has refused timing_miss_ok without prerelease by now.
+      require_timing: ${{ !inputs.timing_miss_ok }}
 
   publish:
     needs: [guard, ci, fit]
@@ -250,6 +266,12 @@ jobs:
           prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)"
           # shellcheck disable=SC2016  # the backticks are Markdown, not expansions
           {
+            # Only reachable through timing_miss_ok (a pre-release): say so
+            # first, where nobody installing it can miss it.
+            if ! python3 -c 'import sys; sys.exit(not (float(sys.argv[1]) > 0 and float(sys.argv[2]) > 0))' "$SETUP" "$HOLD"; then
+              printf '> [!WARNING]\n> **This core does not close timing** (seed %s: setup %s ns, hold %s ns at the worst corner). ' "$SEED" "$SETUP" "$HOLD"
+              printf 'It is a pre-release to find out on hardware whether the miss matters. Report anything odd.\n\n'
+            fi
             if [ -n "$NOTES" ]; then printf '%s\n\n' "$NOTES"; fi
             printf '### In this package\n\n'
             printf '| | |\n|---|---|\n'

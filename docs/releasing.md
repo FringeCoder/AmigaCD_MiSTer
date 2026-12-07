@@ -36,7 +36,7 @@ from the timing report.
   setup **and** hold slack both positive can be released. `seed_sweep_both.sh`
   explains why setup alone is not enough. The best such seed is published. If
   no seed qualifies, nothing is published: try other seeds, or the change
-  does not fit.
+  does not fit. The one exception is `timing_miss_ok` on a pre-release, below.
 - **By hand:** Actions -> **fit** -> Run workflow, with any seeds.
 
 The release notes record the seed and both slacks.
@@ -54,13 +54,15 @@ The release notes record the seed and both slacks.
 | `allow_unchanged` | Release with no new commit since the last release, to re-package a newer userspace or menu release |
 | `amigacd_tag`, `menu_tag` | The userspace and menu releases to bundle. Empty means the latest of each |
 | `prerelease` | Tick for a build meant for testing |
+| `timing_miss_ok` | Pre-release only. If no seed closes timing, publish the least-bad one anyway, to test on hardware whether the miss matters. The notes open with a warning giving its slacks. Name one seed whose miss you already know from a fit run: with today's build date the fit reproduces it |
 | `notes` | Optional text shown above the changelog |
 
 The run refuses in any of these cases:
 - the branch is not the default branch;
 - the tag already exists;
 - nothing was committed since the previous release (unless `allow_unchanged`);
-- no seed closes timing.
+- no seed closes timing (unless `timing_miss_ok`, which itself is refused
+  without `prerelease`).
 
 `rtl-sim.yml` runs as part of the release, beside the fit. If the syntax gate
 or any bench fails, nothing is published.
