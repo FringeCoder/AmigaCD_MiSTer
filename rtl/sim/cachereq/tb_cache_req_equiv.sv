@@ -65,7 +65,7 @@ wire [15:0] d_dat_r, r_dat_r, d_dat_hi, r_dat_hi;
 wire        d_ack, r_ack, d_wb, r_wb, d_idle, r_idle, d_req, r_req, d_take, r_take, d_ackl, r_ackl;
 
 cpu_cache_new #(.LINE_TAKE(LT)) dut (
-	.clk(clk), .rst(rst), .cpu_cache_ctrl(cpu_cache_ctrl), .dcache_sw_en(dcache_sw_en),
+	.clk(clk), .rst(rst), .cpu_cache_ctrl(cpu_cache_ctrl), .ext_clear(1'b0), .dcache_sw_en(dcache_sw_en),
 	.cache_inhibit(cache_inhibit), .cpu_cs(cpu_cs), .cpu_adr(cpu_adr), .cpu_bs(cpu_bs),
 	.cpu_we(cpu_we), .cpu_ir(cpu_ir), .cpu_dr(cpu_dr), .cpu_dat_w(cpu_dat_w),
 	.cpu_dat_r(d_dat_r), .cpu_ack(d_ack), .wb_en(d_wb), .cpu_idle(d_idle),

@@ -21,6 +21,7 @@ module cpu_cache_new
   input             clk,            // clock
   input             rst,            // cache reset
   input       [3:0] cpu_cache_ctrl, // CPU cache control
+  input             ext_clear,
   // D-cache software toggle (TG68K CACR bit 8). Gates dtag
   // matches independently of cpu_cache_ctrl[0]. Defaults '1' if upstream
   // doesn't drive it, preserving current behavior. See module top doc.
@@ -59,7 +60,8 @@ module cpu_cache_new
   input      [15:0] cpu_dat_w_lo,
   output reg [15:0] cpu_dat_hi,
   output reg        cpu_ack_l,
-  output reg        cache_init_done
+  output reg        cache_init_done,
+  output            cache_clear_pending
 );
 
 
@@ -272,10 +274,11 @@ always @ (posedge clk) begin
 		cc_clr   <= 1'b0;
 	end else begin
 		cc_clr_d <= cpu_cache_ctrl[3];
-		if (cpu_cache_ctrl[3] && !cc_clr_d)   cc_clr <= 1'b1;
+		if ((cpu_cache_ctrl[3] && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
 		else if (sdr_sm_state == SDR_SM_INIT0) cc_clr <= 1'b0;
 	end
 end
+assign cache_clear_pending = cc_clr;
 
 assign cpu_cache_enable = cpu_cache_ctrl[0];
 //assign cpu_cache_freeze = cpu_cache_ctrl[1];
