@@ -298,7 +298,7 @@ wire c0_ack, c0_wb, c0_idle, c0_req, c0_take, c0_ackl;
 wire c1_ack, c1_wb, c1_idle, c1_req, c1_take, c1_ackl;
 
 cpu_cache_new #(.LINE_TAKE(0)) cache0 (
-	.clk(clk_114), .rst(c_rst), .cpu_cache_ctrl(c_ctrl), .dcache_sw_en(c_sw), `ifdef FAST_HIT .fast_hit(c_fast), `endif .cache_inhibit(c_inh),
+	.clk(clk_114), .rst(c_rst), .cpu_cache_ctrl(c_ctrl), .ext_clear(1'b0), .dcache_sw_en(c_sw), `ifdef FAST_HIT .fast_hit(c_fast), `endif .cache_inhibit(c_inh),
 	.cpu_cs(c_cs), .cpu_adr(c_adr), .cpu_bs(c_bs), .cpu_we(c_we), .cpu_ir(c_ir), .cpu_dr(c_dr),
 	.cpu_dat_w(c_dw), .cpu_dat_r(c0_r), .cpu_ack(c0_ack), .wb_en(c0_wb), .cpu_idle(c0_idle),
 	.sdr_dat_r(c_sdr), .sdr_read_req(c0_req), .sdr_read_ack(c_rack),
@@ -307,7 +307,7 @@ cpu_cache_new #(.LINE_TAKE(0)) cache0 (
 	.cpu_long(c_long), .cpu_dat_w_lo(c_dwlo), .cpu_dat_hi(c0_hi), .cpu_ack_l(c0_ackl));
 
 cpu_cache_new #(.LINE_TAKE(1)) cache1 (
-	.clk(clk_114), .rst(c_rst), .cpu_cache_ctrl(c_ctrl), .dcache_sw_en(c_sw), `ifdef FAST_HIT .fast_hit(c_fast), `endif .cache_inhibit(c_inh),
+	.clk(clk_114), .rst(c_rst), .cpu_cache_ctrl(c_ctrl), .ext_clear(1'b0), .dcache_sw_en(c_sw), `ifdef FAST_HIT .fast_hit(c_fast), `endif .cache_inhibit(c_inh),
 	.cpu_cs(c_cs), .cpu_adr(c_adr), .cpu_bs(c_bs), .cpu_we(c_we), .cpu_ir(c_ir), .cpu_dr(c_dr),
 	.cpu_dat_w(c_dw), .cpu_dat_r(c1_r), .cpu_ack(c1_ack), .wb_en(c1_wb), .cpu_idle(c1_idle),
 	.sdr_dat_r(c_sdr), .sdr_read_req(c1_req), .sdr_read_ack(c_rack),

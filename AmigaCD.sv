@@ -1603,6 +1603,27 @@ wire [31:0] dsnd_arb_dbg, mirror_arb_dbg, fmv_arb_dbg;
 wire [39:0] ram2_dbg;
 wire [127:0] ram2_dbg_hps;
 
+// The RTG blitter and its DDR3 port (rtg_arb, rtg_blit below)
+wire [28:0] io_mem_address;
+wire  [7:0] io_mem_burstcount, io_mem_byteenable;
+wire        io_mem_read, io_mem_write, io_mem_readdatavalid, io_mem_waitrequest;
+wire [63:0] io_mem_readdata, io_mem_writedata;
+
+wire [28:0] rtg_mem_address;
+wire  [7:0] rtg_mem_burstcount, rtg_mem_byteenable;
+wire        rtg_mem_read, rtg_mem_write, rtg_mem_readdatavalid, rtg_mem_waitrequest;
+wire [63:0] rtg_mem_readdata, rtg_mem_writedata;
+
+wire        rtg_blt_busy, rtg_blt_done;
+wire  [3:0] rtg_blt_error, rtg_blt_active_op;
+wire        rtg_blt_start, rtg_blt_abort;
+wire [15:0] rtg_blt_flags, rtg_blt_sstride, rtg_blt_dstride;
+wire [15:0] rtg_blt_width, rtg_blt_height;
+wire [31:0] rtg_blt_src, rtg_blt_dst;
+wire [31:0] rtg_blt_arg0, rtg_blt_arg1, rtg_blt_aux0, rtg_blt_aux1;
+wire  [3:0] rtg_blt_op;
+wire        rtg_blt_barrier_req, rtg_blt_barrier_ack;
+
 ddram_ctrl ram2
 (
 	.sysclk       (clk_114         ),
@@ -1633,6 +1654,11 @@ ddram_ctrl ram2
 	.mem2_byteenable   (mem2_byteenable),
 	.mem2_write        (mem2_write),
 	.mem2_waitrequest  (mem2_waitrequest),
+
+	// The RTG blitter's cache barrier (upstream Minimig-AGA 7251946/6488549):
+	// before a blit, drain the write queue and clear the CPU's DDR3 cache.
+	.blt_barrier_req   (rtg_blt_barrier_req),
+	.blt_barrier_ack   (rtg_blt_barrier_ack),
 
 	.cpuWR        (ram_din_z       ),
 	.cpuAddr      (ram_addr        ),
@@ -1900,6 +1926,49 @@ a2065_ddram_arbiter fmv_arb
 	.m1_write        (fmv_mem_write),
 	.m1_waitrequest  (fmv_mem_waitrequest),
 
+	.s_address       (io_mem_address),
+	.s_burstcount    (io_mem_burstcount),
+	.s_read          (io_mem_read),
+	.s_readdata      (io_mem_readdata),
+	.s_readdatavalid (io_mem_readdatavalid),
+	.s_writedata     (io_mem_writedata),
+	.s_byteenable    (io_mem_byteenable),
+	.s_write         (io_mem_write),
+	.s_waitrequest   (io_mem_waitrequest),
+	.dbg             (fmv_arb_dbg)
+);
+
+// and last, the RTG blitter (upstream Minimig-AGA 7251946), sharing the port
+// fairly with everything above: a long blit must not starve the A2065, the
+// drive sounds, the chip RAM mirror or the FMV board, and they must not
+// starve it.
+
+`ifdef RTG_BLITTER
+a2065_ddram_arbiter #(.FAIR(1)) rtg_arb
+(
+	.clk             (clk_114),
+	.rst             (reset_d),
+
+	.m0_address      (io_mem_address),
+	.m0_burstcount   (io_mem_burstcount),
+	.m0_read         (io_mem_read),
+	.m0_readdata     (io_mem_readdata),
+	.m0_readdatavalid(io_mem_readdatavalid),
+	.m0_writedata    (io_mem_writedata),
+	.m0_byteenable   (io_mem_byteenable),
+	.m0_write        (io_mem_write),
+	.m0_waitrequest  (io_mem_waitrequest),
+
+	.m1_address      (rtg_mem_address),
+	.m1_burstcount   (rtg_mem_burstcount),
+	.m1_read         (rtg_mem_read),
+	.m1_readdata     (rtg_mem_readdata),
+	.m1_readdatavalid(rtg_mem_readdatavalid),
+	.m1_writedata    (rtg_mem_writedata),
+	.m1_byteenable   (rtg_mem_byteenable),
+	.m1_write        (rtg_mem_write),
+	.m1_waitrequest  (rtg_mem_waitrequest),
+
 	.s_address       (mem2_address),
 	.s_burstcount    (mem2_burstcount),
 	.s_read          (mem2_read),
@@ -1909,8 +1978,61 @@ a2065_ddram_arbiter fmv_arb
 	.s_byteenable    (mem2_byteenable),
 	.s_write         (mem2_write),
 	.s_waitrequest   (mem2_waitrequest),
-	.dbg             (fmv_arb_dbg)
+	.dbg             ()
 );
+
+rtg_blit rtg_blit
+(
+	.clk            (clk_114),
+	.reset          (reset_d),
+	.start          (rtg_blt_start),
+	.abort          (rtg_blt_abort),
+	.op             (rtg_blt_op),
+	.flags          (rtg_blt_flags),
+	.src            (rtg_blt_src),
+	.dst            (rtg_blt_dst),
+	.sstride        (rtg_blt_sstride),
+	.dstride        (rtg_blt_dstride),
+	.width          (rtg_blt_width),
+	.height         (rtg_blt_height),
+	.arg0           (rtg_blt_arg0),
+	.arg1           (rtg_blt_arg1),
+	.aux0           (rtg_blt_aux0),
+	.aux1           (rtg_blt_aux1),
+	.busy           (rtg_blt_busy),
+	.done           (rtg_blt_done),
+	.error          (rtg_blt_error),
+	.active_op      (rtg_blt_active_op),
+	.barrier_req    (rtg_blt_barrier_req),
+	.barrier_ack    (rtg_blt_barrier_ack),
+	.mem_address    (rtg_mem_address),
+	.mem_burstcount (rtg_mem_burstcount),
+	.mem_read       (rtg_mem_read),
+	.mem_readdata   (rtg_mem_readdata),
+	.mem_readdatavalid(rtg_mem_readdatavalid),
+	.mem_writedata  (rtg_mem_writedata),
+	.mem_byteenable (rtg_mem_byteenable),
+	.mem_write      (rtg_mem_write),
+	.mem_waitrequest(rtg_mem_waitrequest)
+);
+`else
+// Built without the blitter: the chain ends at fmv_arb as before, the
+// blitter reports idle and never asks for the cache barrier.
+assign mem2_address        = io_mem_address;
+assign mem2_burstcount     = io_mem_burstcount;
+assign mem2_read           = io_mem_read;
+assign mem2_write          = io_mem_write;
+assign mem2_writedata      = io_mem_writedata;
+assign mem2_byteenable     = io_mem_byteenable;
+assign io_mem_readdata      = mem2_readdata;
+assign io_mem_readdatavalid = mem2_readdatavalid;
+assign io_mem_waitrequest   = mem2_waitrequest;
+assign rtg_blt_busy        = 1'b0;
+assign rtg_blt_done        = 1'b0;
+assign rtg_blt_error       = 4'd0;
+assign rtg_blt_active_op   = 4'd0;
+assign rtg_blt_barrier_req = 1'b0;
+`endif
 
 wire [15:0] fastchip_dout;
 wire        fastchip_sel;
@@ -1961,6 +2083,25 @@ fastchip fastchip
 	.rtg_pal_dr   (FB_PAL_DIN        ),
 	.rtg_pal_a    (FB_PAL_ADDR       ),
 	.rtg_pal_wr   (FB_PAL_WR         ),
+
+	.rtg_blt_busy (rtg_blt_busy      ),
+	.rtg_blt_done (rtg_blt_done      ),
+	.rtg_blt_error(rtg_blt_error     ),
+	.rtg_blt_active_op(rtg_blt_active_op),
+	.rtg_blt_start(rtg_blt_start     ),
+	.rtg_blt_abort(rtg_blt_abort     ),
+	.rtg_blt_flags(rtg_blt_flags     ),
+	.rtg_blt_src  (rtg_blt_src       ),
+	.rtg_blt_dst  (rtg_blt_dst       ),
+	.rtg_blt_sstride(rtg_blt_sstride ),
+	.rtg_blt_dstride(rtg_blt_dstride ),
+	.rtg_blt_width(rtg_blt_width     ),
+	.rtg_blt_height(rtg_blt_height   ),
+	.rtg_blt_arg0 (rtg_blt_arg0      ),
+	.rtg_blt_arg1 (rtg_blt_arg1      ),
+	.rtg_blt_aux0 (rtg_blt_aux0      ),
+	.rtg_blt_aux1 (rtg_blt_aux1      ),
+	.rtg_blt_op   (rtg_blt_op        ),
 
 	.ide_ena      (ide_ena & ide_fast),
 	.ide_irq      (ide_f_irq         ),
