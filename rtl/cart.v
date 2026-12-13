@@ -261,7 +261,13 @@ wire [15:0] snap_out = (ar_snap && cpu_rd) ? snap_q : 16'h0000;
 
 // the control register read: the cause in D1-D0 of the bytes at +1 and +3
 wire        ar_crd = ar_en && ar_vis && ar_ctl && cpu_rd;
-assign cart_data_mask = ar_crd ? 16'hFFFC : 16'hFFFF;
+// HRTmon's custom register mirror at $A9F000 sits inside $A80000-$AFFFFF,
+// which gary maps to the Kickstart (the CD32 mirror) whenever the Action
+// Replay is not fitted. Without this the ROM's word there was ORed over the
+// mirror's, and HRTmon saw register values mixed with Kickstart bytes
+// (t_hrt check 3: $FFFF from the padding of a test ROM).
+assign cart_data_mask = ar_crd            ? 16'hFFFC :
+                        sel_custom_mirror ? 16'h0000 : 16'hFFFF;
 
 // cart data output
 assign cart_data_out = custom_mirror_out | nmi_adr_out | snap_out | (ar_crd ? {14'd0, ar_cause} : 16'h0000);
