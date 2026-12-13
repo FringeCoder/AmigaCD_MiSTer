@@ -50,21 +50,9 @@ jobs:
           make -j"$(nproc)"
           make install
 
-      - name: Cache vasm
-        id: vasm
-        uses: actions/cache@v4
-        with:
-          path: ~/vasm
-          key: vasm-2.0e-${{ runner.os }}
-
-      - name: Build vasm
-        if: steps.vasm.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          curl -fsSL http://sun.hasenbraten.de/vasm/release/vasm.tar.gz -o /tmp/vasm.tar.gz
-          mkdir -p /tmp/vasm-src && tar -xzf /tmp/vasm.tar.gz -C /tmp/vasm-src --strip-components=1
-          make -C /tmp/vasm-src CPU=m68k SYNTAX=mot -j"$(nproc)"
-          mkdir -p ~/vasm && cp /tmp/vasm-src/vasmm68k_mot ~/vasm/
+      # No vasm here: its source is no longer published, so the test
+      # programs come from rtl/sim/system/asm/prebuilt (asm/build.sh falls
+      # back to them when it finds no assembler).
 
       - name: Cache the TG68K's Verilog (GHDL)
         uses: actions/cache@v4
@@ -75,7 +63,7 @@ jobs:
       - name: Build and run the full-system tests
         run: |
           set -euo pipefail
-          export PATH="$HOME/verilator/bin:$HOME/vasm:$PATH"
+          export PATH="$HOME/verilator/bin:$PATH"
           verilator --version
           # build.sh's GHDL step keeps a cached gen/tg68k.v unless the VHDL is newer;
           # a checkout makes every file new, so mark the cached one newer still.

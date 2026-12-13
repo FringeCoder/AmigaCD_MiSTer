@@ -8,6 +8,22 @@ VLINK=${VLINK:-$(dirname "$VASM")/vlink}
 R=$(cd ../../../.. && pwd)
 RTG_DRIVER=$R/extra/rtg_driver
 mkdir -p build
+# vasm's source is no longer published (its author sends it on request
+# only), so CI has no assembler: without one, the binaries committed in
+# prebuilt/ are used. Rebuild and commit them when a .s here or
+# extra/rtg_driver/MiSTer.card.asm changes (PREBUILT_UPDATE=1 copies them).
+if [ ! -x "$VASM" ]; then
+	for t in "$@"; do
+		[ -f prebuilt/$t.bin ] || { echo "no vasm and no prebuilt/$t.bin" >&2; exit 1; }
+		python3 -c "
+b = open('prebuilt/$t.bin','rb').read()
+open('build/$t.bin','wb').write(b)
+open('build/$t.rom','wb').write(b + b'\xff' * (0x80000 - len(b)))
+"
+		echo "build/$t.rom (prebuilt)"
+	done
+	exit 0
+fi
 for t in "$@"; do
 	if [ "$t" = t_rtg_p96 ]; then
 		# One flat source instead of hunk objects and vlink: the test, then the
@@ -26,4 +42,5 @@ assert len(b) <= 0x80000, 'image too big'
 open('build/$t.rom','wb').write(b + b'\xff' * (0x80000 - len(b)))
 "
 	echo "build/$t.rom"
+	[ "${PREBUILT_UPDATE:-}" = 1 ] && cp build/$t.bin prebuilt/$t.bin
 done
