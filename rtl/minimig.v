@@ -1286,6 +1286,7 @@ toccata #(
 
 // The CD32 FMV board (FringeCoder/AmigaCD docs/fmv-plan.md, phase 2). The
 // register file and the DDR3 transport to Main; the chips are modelled there.
+`ifndef NO_FMV
 fmv fmv_inst (
 	.clk_sys          (clk),
 	.amiga_reset      (reset),
@@ -1320,6 +1321,25 @@ fmv fmv_inst (
 	.vid_key_all      (fmv_key_all),
 	.vid_rgb          (fmv_rgb)
 );
+`else
+// Built without the FMV board (NO_FMV, the Workbench build): it never
+// autoconfigures, never answers the bus and draws nothing.
+assign fmv_dout           = 16'd0;
+assign fmv_nrdy           = 1'b0;
+assign fmv_int2           = 1'b0;
+assign fmv_present        = 1'b0;
+assign fmv_nib            = 4'd0;
+assign fmv_mem_address    = 29'd0;
+assign fmv_mem_burstcount = 8'd0;
+assign fmv_mem_read       = 1'b0;
+assign fmv_mem_writedata  = 64'd0;
+assign fmv_mem_byteenable = 8'd0;
+assign fmv_mem_write      = 1'b0;
+assign fmv_diag           = 128'd0;
+assign fmv_show           = 1'b0;
+assign fmv_key_all        = 1'b0;
+assign fmv_rgb            = 24'd0;
+`endif
 
 wire [15:0] a2065_dout;
 wire        a2065_nrdy;

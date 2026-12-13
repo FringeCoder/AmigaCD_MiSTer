@@ -65,6 +65,16 @@ if [ "${RTG_BLITTER:-}" = "1" ]; then
 	printf '\nset_global_assignment -name VERILOG_MACRO "RTG_BLITTER=1"\n' >> "$proj.qsf"
 fi
 
+# WORKBENCH=1 is the optional Workbench build: the RTG blitter in, and to make
+# room for it the CD32 FMV board and the floppy drive sounds out (NO_FMV,
+# NO_DRIVE_SOUNDS; together ~1,600 ALMs, the blitter ~2,000). Built only when
+# asked for; the default build is the games build, unchanged.
+if [ "${WORKBENCH:-}" = "1" ]; then
+	printf '\nset_global_assignment -name VERILOG_MACRO "RTG_BLITTER=1"\n' >> "$proj.qsf"
+	printf 'set_global_assignment -name VERILOG_MACRO "NO_FMV=1"\n' >> "$proj.qsf"
+	printf 'set_global_assignment -name VERILOG_MACRO "NO_DRIVE_SOUNDS=1"\n' >> "$proj.qsf"
+fi
+
 status=0
 docker run --rm -v "$PWD":/project -w /project "$IMAGE" \
 	quartus_sh --flow compile "$proj" -c "$proj" > "fit_$seed.log" 2>&1 || status=$?

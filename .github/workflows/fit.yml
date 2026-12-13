@@ -51,6 +51,13 @@ on:
         type: boolean
         required: false
         default: false
+      # The optional Workbench build: the RTG blitter in, the CD32 FMV board
+      # and the drive sounds out to make room. Only on request, never on push.
+      workbench:
+        description: 'Workbench build: RTG blitter in, FMV board and drive sounds out.'
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       seeds:
@@ -121,6 +128,7 @@ jobs:
           BUILD_DATE: ${{ inputs.build_date }}
           FMV_DIAG: ${{ inputs.fmv_diag && '1' || '' }}
           RTG_BLITTER: ${{ inputs.rtg_blitter && '1' || '' }}
+          WORKBENCH: ${{ inputs.workbench && '1' || '' }}
         run: ./scripts/ci-fit.sh AmigaCD "${{ matrix.seed }}"
 
       # The reports are what a timing failure is read from, so they travel
@@ -168,7 +176,10 @@ jobs:
         id: pick
         env:
           REQUIRE: ${{ inputs.require_timing }}
-          BASE: AmigaCD_DATE.rbf
+          # The Workbench build is AmigaCDWB, not AmigaCD_Workbench: MiSTer takes
+          # name_suffix.rbf for a dated build of name, so an AmigaCD_ prefix
+          # would replace the games core for every .mgl launch.
+          BASE: ${{ inputs.workbench && 'AmigaCDWB_DATE.rbf' || 'AmigaCD_DATE.rbf' }}
         run: |
           set -euo pipefail
           python3 - <<'PY'
