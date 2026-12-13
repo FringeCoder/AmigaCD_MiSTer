@@ -93,6 +93,16 @@ wire r_blt = aen && (rs >= 11'h088) && (rs <= 11'h09f);
 wire [10:0] blt_delta = rs - 11'h080;
 wire [4:0] blt_reg = blt_delta[4:0];
 
+// The blitter is a build option (RTG_BLITTER, fit.yml input rtg_blitter):
+// without it the whole register window reads zero, as on a core that never
+// had one, so the driver's capability probe falls back to the CPU, and
+// writes are ignored.
+`ifdef RTG_BLITTER
+localparam BLT = 1'b1;
+`else
+localparam BLT = 1'b0;
+`endif
+
 // writing of output port
 always @(posedge clk) begin
 	blt_start <= 1'b0;
@@ -110,7 +120,7 @@ always @(posedge clk) begin
 				6: stride      <= data_in[13:0];
 			endcase
 		end
-		else if(r_blt) begin
+		else if(r_blt && BLT) begin
 			case(blt_reg)
 				5'h0d: begin
 					if (~|data_in[3:0]) blt_abort <= 1'b1;
@@ -161,7 +171,7 @@ always @(posedge clk) begin
 			7: dout <= 16'h5001;
 		endcase
 	end
-	if(r_blt) begin
+	if(r_blt && BLT) begin
 		case(blt_reg)
 			5'h08: dout <= 16'h00ff;
 			5'h09: dout <= 16'h0100;

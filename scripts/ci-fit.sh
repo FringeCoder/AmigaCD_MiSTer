@@ -59,6 +59,12 @@ if [ "${FMV_DIAG:-}" = "1" ]; then
 	printf '\nset_global_assignment -name VERILOG_MACRO "FMV_DIAG=1"\n' >> "$proj.qsf"
 fi
 
+# RTG_BLITTER=1 builds the RTG hardware blitter in (AmigaCD.sv, rtg.v). It
+# does not fit beside the rest of the core (4208 of 4191 LABs, 2026-12-13).
+if [ "${RTG_BLITTER:-}" = "1" ]; then
+	printf '\nset_global_assignment -name VERILOG_MACRO "RTG_BLITTER=1"\n' >> "$proj.qsf"
+fi
+
 status=0
 docker run --rm -v "$PWD":/project -w /project "$IMAGE" \
 	quartus_sh --flow compile "$proj" -c "$proj" > "fit_$seed.log" 2>&1 || status=$?

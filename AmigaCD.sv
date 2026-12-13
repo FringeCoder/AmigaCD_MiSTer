@@ -1943,6 +1943,7 @@ a2065_ddram_arbiter fmv_arb
 // drive sounds, the chip RAM mirror or the FMV board, and they must not
 // starve it.
 
+`ifdef RTG_BLITTER
 a2065_ddram_arbiter #(.FAIR(1)) rtg_arb
 (
 	.clk             (clk_114),
@@ -2014,6 +2015,24 @@ rtg_blit rtg_blit
 	.mem_write      (rtg_mem_write),
 	.mem_waitrequest(rtg_mem_waitrequest)
 );
+`else
+// Built without the blitter: the chain ends at fmv_arb as before, the
+// blitter reports idle and never asks for the cache barrier.
+assign mem2_address        = io_mem_address;
+assign mem2_burstcount     = io_mem_burstcount;
+assign mem2_read           = io_mem_read;
+assign mem2_write          = io_mem_write;
+assign mem2_writedata      = io_mem_writedata;
+assign mem2_byteenable     = io_mem_byteenable;
+assign io_mem_readdata      = mem2_readdata;
+assign io_mem_readdatavalid = mem2_readdatavalid;
+assign io_mem_waitrequest   = mem2_waitrequest;
+assign rtg_blt_busy        = 1'b0;
+assign rtg_blt_done        = 1'b0;
+assign rtg_blt_error       = 4'd0;
+assign rtg_blt_active_op   = 4'd0;
+assign rtg_blt_barrier_req = 1'b0;
+`endif
 
 wire [15:0] fastchip_dout;
 wire        fastchip_sel;
