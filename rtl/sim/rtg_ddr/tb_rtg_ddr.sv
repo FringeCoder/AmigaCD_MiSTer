@@ -48,6 +48,10 @@ ddr3_model #(.LAT(4)) ddr
 
 ddram_ctrl dut
 (
+	// This core's save-state port, idle here
+	.ss_freeze(1'b0), .ss_load_busy(1'b0), .ss_address(29'd0),
+	.ss_writedata(64'd0), .ss_byteenable(8'd0), .ss_write(1'b0),
+	.ss_read(1'b0), .ss_cpu_parked(1'b0),
 	.sysclk(clk),
 	.reset_n(reset_n),
 	.cache_rst(cache_rst),

@@ -364,6 +364,32 @@ jobs:
           vvp -n tb | tee out.log
           grep -q "RUN: PASS" out.log
 
+      # The RTG hardware blitter (upstream Minimig-AGA 7251946/6488549):
+      # upstream's own benches, under Icarus. tb_rtg_blit runs every op
+      # against a model, tb_rtg_regs the register window, and tb_rtg_ddr
+      # the cache barrier and coherence through this core's ddram_ctrl
+      # (its save-state port tied off) with the FAIR arbiter in front.
+      - name: RTG blitter ops and registers (tb_rtg_blit.sv, tb_rtg_regs.sv)
+        run: |
+          set -euo pipefail
+          cd rtl/sim/rtg_blit
+          iverilog -g2012 -o tb lib/dpram.sv ../../rtg_blit.v tb_rtg_blit.sv
+          vvp -n tb | tee out.log
+          grep -q "RTG blitter extended tests passed" out.log
+          iverilog -g2012 -o tbr ../../rtg.v tb_rtg_regs.sv
+          vvp -n tbr | tee outr.log
+          grep -q "RTG register window test passed" outr.log
+
+      - name: RTG blitter DDR3 barrier through ddram_ctrl (tb_rtg_ddr.sv)
+        run: |
+          set -euo pipefail
+          cd rtl/sim/rtg_ddr
+          iverilog -g2012 -o tb ../rtg_blit/lib/dpram.sv ../rtg_blit/lib/ddr3_model.sv \
+            ../../cpu_cache_new.v ../../A2065/a2065_ddram_arbiter.v ../../ddram_ctrl.v \
+            ../../ddr_cmd_pipe.v tb_rtg_ddr.sv
+          vvp -n tb | tee out.log
+          grep -q "RTG DDR coherence/barrier test passed" out.log
+
       # The CD32 FMV module's front end (rtl/fmv) against the FPGA side of
       # FringeCoder/AmigaCD docs/fmv-contract.md v3 -- whose executable form
       # is tests/fmv_fpga_ref.h there, which Main's own tests run against.
