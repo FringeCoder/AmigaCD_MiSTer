@@ -1748,6 +1748,7 @@ wire  [7:0] dm_burstcount, dm_byteenable;
 wire        dm_read, dm_write, dm_readdatavalid, dm_waitrequest;
 wire [63:0] dm_readdata, dm_writedata;
 
+`ifndef NO_DRIVE_SOUNDS
 a2065_ddram_arbiter dsnd_arb
 (
 	.clk             (clk_114),
@@ -1784,6 +1785,22 @@ a2065_ddram_arbiter dsnd_arb
 	.s_waitrequest   (dm_waitrequest),
 	.dbg             (dsnd_arb_dbg)
 );
+`else
+// Built without the drive sounds (NO_DRIVE_SOUNDS, the Workbench build): the
+// A2065 has this port to itself.
+assign dm_address    = a2065_mem_address;
+assign dm_burstcount = a2065_mem_burstcount;
+assign dm_read       = a2065_mem_read;
+assign dm_write      = a2065_mem_write;
+assign dm_writedata  = a2065_mem_writedata;
+assign dm_byteenable = a2065_mem_byteenable;
+assign a2065_mem_readdata      = dm_readdata;
+assign a2065_mem_readdatavalid = dm_readdatavalid;
+assign a2065_mem_waitrequest   = dm_waitrequest;
+assign dsnd_busy  = 1'b1;
+assign dsnd_ready = 1'b0;
+assign dsnd_arb_dbg = 32'd0;
+`endif
 
 // and behind both of them, the chip RAM mirror (ARM-CPU plan, step 5)
 
@@ -1901,6 +1918,7 @@ wire  [7:0] mf_burstcount, mf_byteenable;
 wire        mf_read, mf_write, mf_readdatavalid, mf_waitrequest;
 wire [63:0] mf_readdata, mf_writedata;
 
+`ifndef NO_FMV
 a2065_ddram_arbiter fmv_arb
 (
 	.clk             (clk_114),
@@ -1937,6 +1955,23 @@ a2065_ddram_arbiter fmv_arb
 	.s_waitrequest   (io_mem_waitrequest),
 	.dbg             (fmv_arb_dbg)
 );
+`else
+// Built without the FMV board (NO_FMV, the Workbench build): nothing to share
+// this port with.
+assign io_mem_address    = mf_address;
+assign io_mem_burstcount = mf_burstcount;
+assign io_mem_read       = mf_read;
+assign io_mem_write      = mf_write;
+assign io_mem_writedata  = mf_writedata;
+assign io_mem_byteenable = mf_byteenable;
+assign mf_readdata      = io_mem_readdata;
+assign mf_readdatavalid = io_mem_readdatavalid;
+assign mf_waitrequest   = io_mem_waitrequest;
+assign fmv_mem_readdata      = 64'd0;
+assign fmv_mem_readdatavalid = 1'b0;
+assign fmv_mem_waitrequest   = 1'b1;
+assign fmv_arb_dbg = 32'd0;
+`endif
 
 // and last, the RTG blitter (upstream Minimig-AGA 7251946), sharing the port
 // fairly with everything above: a long blit must not starve the A2065, the
@@ -3666,6 +3701,7 @@ wire paula_pwm = status[50];
 // user_io.cpp). 0 is off, and the Main also sends 0 when drivesounds.bin was
 // not found, so the core never plays a DDR3 window nothing was written to.
 wire [15:0] dsnd_l, dsnd_r;
+`ifndef NO_DRIVE_SOUNDS
 drive_sounds drive_sounds
 (
 	.clk(clk_114),
@@ -3680,6 +3716,12 @@ drive_sounds drive_sounds
 	.ddr_dout(DDRAM_DOUT),
 	.ddr_dout_ready(dsnd_ready)
 );
+`else
+assign dsnd_l    = 16'd0;
+assign dsnd_r    = 16'd0;
+assign dsnd_addr = 29'd0;
+assign dsnd_rd   = 1'b0;
+`endif
 
 wire [15:0] paula_smp_l = (paula_pwm ? {ldata_okk[8:0], 7'b0} : {ldata[14:0], 1'b0});
 wire [15:0] paula_smp_r = (paula_pwm ? {rdata_okk[8:0], 7'b0} : {rdata[14:0], 1'b0});
