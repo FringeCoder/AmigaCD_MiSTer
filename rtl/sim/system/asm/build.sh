@@ -42,5 +42,5 @@ assert len(b) <= 0x80000, 'image too big'
 open('build/$t.rom','wb').write(b + b'\xff' * (0x80000 - len(b)))
 "
 	echo "build/$t.rom"
-	[ "${PREBUILT_UPDATE:-}" = 1 ] && cp build/$t.bin prebuilt/$t.bin
+	if [ "${PREBUILT_UPDATE:-}" = 1 ]; then cp build/$t.bin prebuilt/$t.bin; fi
 done
