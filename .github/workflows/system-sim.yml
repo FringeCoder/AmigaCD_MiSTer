@@ -1,0 +1,83 @@
+# The full-system simulation (rtl/sim/system, from upstream Minimig-AGA
+# 6488549): tb_top.sv around AmigaCD.sv's emu, with the real RTL -- the TG68K
+# converted from VHDL by GHDL, fx68k -- and models of the SDRAM chip and the
+# DDR3 port, built by Verilator. Small 68k programs in rtl/sim/system/asm run
+# on it and report through a mailbox: the P96 card's callbacks and the RTG
+# blitter on the 68020 and three 68030 configurations, the Action Replay and
+# HRTmon on the 68000 and the 68020. See rtl/sim/system/run_tests.sh.
+#
+# Its own workflow, not a step of rtl-sim: it needs a newer Verilator than
+# Ubuntu ships (5.020 cannot parse port defaults, which sim_lib/dpram.sv uses)
+# and the GHDL conversion of the TG68K takes about 15 minutes. Both are cached:
+# Verilator by version, the converted TG68K by the hash of its VHDL.
+name: system-sim
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+env:
+  VERILATOR_VERSION: v5.054
+
+jobs:
+  system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install GHDL and Verilator's build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ghdl flex bison libfl-dev autoconf help2man ccache
+
+      - name: Cache Verilator
+        id: verilator
+        uses: actions/cache@v4
+        with:
+          path: ~/verilator
+          key: verilator-${{ env.VERILATOR_VERSION }}-${{ runner.os }}
+
+      - name: Build Verilator
+        if: steps.verilator.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$VERILATOR_VERSION" https://github.com/verilator/verilator /tmp/verilator
+          cd /tmp/verilator
+          autoconf
+          ./configure --prefix="$HOME/verilator"
+          make -j"$(nproc)"
+          make install
+
+      - name: Cache vasm
+        id: vasm
+        uses: actions/cache@v4
+        with:
+          path: ~/vasm
+          key: vasm-2.0e-${{ runner.os }}
+
+      - name: Build vasm
+        if: steps.vasm.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL http://sun.hasenbraten.de/vasm/release/vasm.tar.gz -o /tmp/vasm.tar.gz
+          mkdir -p /tmp/vasm-src && tar -xzf /tmp/vasm.tar.gz -C /tmp/vasm-src --strip-components=1
+          make -C /tmp/vasm-src CPU=m68k SYNTAX=mot -j"$(nproc)"
+          mkdir -p ~/vasm && cp /tmp/vasm-src/vasmm68k_mot ~/vasm/
+
+      - name: Cache the TG68K's Verilog (GHDL)
+        uses: actions/cache@v4
+        with:
+          path: rtl/sim/system/gen/tg68k.v
+          key: tg68k-v-${{ hashFiles('rtl/tg68k/*.vhd', 'rtl/sim/system/build.sh') }}
+
+      - name: Build and run the full-system tests
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/verilator/bin:$HOME/vasm:$PATH"
+          verilator --version
+          # build.sh's GHDL step keeps a cached gen/tg68k.v unless the VHDL is newer;
+          # a checkout makes every file new, so mark the cached one newer still.
+          [ -f rtl/sim/system/gen/tg68k.v ] && touch rtl/sim/system/gen/tg68k.v || true
+          ./rtl/sim/system/run_tests.sh

@@ -121,7 +121,7 @@ module a2065 (
 
     wire int2_ddr;
 
-    a2065_ddr3_mailbox mailbox (
+    a2065_ddr3_mailbox ddr3_mbox (  // not "mailbox": a SystemVerilog keyword (Verilator)
         .clk              (clk_ddr),
         .rst_n            (rst_n_sys),
 
