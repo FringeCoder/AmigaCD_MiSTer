@@ -103,6 +103,7 @@ wire         fmv_present;
 wire [5:0]   fmv_nib_addr;
 wire [3:0]   fmv_nib;
 wire         cdtv_mode;
+wire         cd32_machine;
 wire [15:0]  cdtv_din;
 wire         cdtv_selack;
 wire [7:0]   cdtv_base;
@@ -249,6 +250,7 @@ reg          drv_fmv_on;
 reg          drv_fmv_ena;
 reg  [7:0]   drv_fmv_base;
 reg  [5:0]   drv_fmv_nib_addr;
+reg          drv_cd32_machine;
 reg  [7:0]   drv_cdtv_base;
 reg          drv_cdtv_cs;
 reg          drv_cdtv_cs_sec;
@@ -331,6 +333,7 @@ assign fmv_on = drv_fmv_on;
 assign fmv_ena = drv_fmv_ena;
 assign fmv_base = drv_fmv_base;
 assign fmv_nib_addr = drv_fmv_nib_addr;
+assign cd32_machine = drv_cd32_machine;
 assign cdtv_base = drv_cdtv_base;
 assign cdtv_cs = drv_cdtv_cs;
 assign cdtv_cs_sec = drv_cdtv_cs_sec;
@@ -416,6 +419,7 @@ begin
 	drv_fmv_ena = 0;
 	drv_fmv_base = 0;
 	drv_fmv_nib_addr = 0;
+	drv_cd32_machine = 0;
 	drv_cdtv_base = 0;
 	drv_cdtv_cs = 0;
 	drv_cdtv_cs_sec = 0;
@@ -557,6 +561,7 @@ minimig dut (
 	.fmv_nib_addr(fmv_nib_addr),
 	.fmv_nib(fmv_nib),
 	.cdtv_mode(cdtv_mode),
+	.cd32_machine(cd32_machine),
 	.cdtv_din(cdtv_din),
 	.cdtv_selack(cdtv_selack),
 	.cdtv_base(cdtv_base),

@@ -272,6 +272,14 @@ module minimig
 	// chain behaviour.
 	output        cdtv_mode,
 
+	// The machine is a stock CD32 (status[65]). A real CD32 has no battery
+	// clock, so the $DC0000 RTC reads as nothing while this is set: with the
+	// clock visible the ROM brings up battclock.resource and battmem.resource
+	// and spends about 7.6 KB of chip RAM on them. Ported from upstream
+	// 375e344 (#313), which carries the flag in chipset_config[6]; this fork
+	// already sends it as status[65]. CD32+ keeps the clock for Workbench.
+	input         cd32_machine,
+
 	// CDTV bridge ↔ cpu_wrapper port. cpu_wrapper drives cpu_din through
 	// the bridge when cdtv_selack fires (same short-circuit as fastchip).
 	// The AC ROM table lives inside cdtv_bridge now, so cpu_wrapper only
@@ -1239,7 +1247,7 @@ assign ss_audio_busy = |audio_dmal;
 
 //-------------------------------------------------------------------------------------
 
-wire [15:0] rtc_out = (sel_rtc && cpu_rd) ? {12'h000, rtc_reg[{cpu_address_out[5:2], 2'b00} +:4]} : 16'h0000;
+wire [15:0] rtc_out = (sel_rtc && cpu_rd && !cd32_machine) ? {12'h000, rtc_reg[{cpu_address_out[5:2], 2'b00} +:4]} : 16'h0000;
 
 reg [63:0] rtc_reg;
 always @(posedge clk) begin
