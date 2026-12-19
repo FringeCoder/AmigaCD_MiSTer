@@ -111,6 +111,13 @@ module paula_floppy
 	// floppy_drives because that field is a count MINUS ONE and cannot express
 	// zero: 0 already means one drive. Latched with the count during reset.
 	input           floppy_none,
+	// The machine has no floppy port at all -- a CD32. Stronger than
+	// floppy_none, which only removes the emulated (ADF) drives: a CDTV has no
+	// internal drive but does have an external drive port, so a MiSTer Floppy
+	// drive mapped to it is authentic there. On a CD32 nothing can be attached,
+	// so this also shuts out the MiSTer Floppy drives and the virtual flux drive
+	// (IPF/SCP images). Latched with the drive count during reset.
+	input           floppy_no_port,
 	input [11:0]  floppy_ext_drive,   // external drive number to use AAABBBCCCDDD
 	input floppy_speed_allowed,
 	output floppy_speed,
@@ -194,6 +201,7 @@ wire  [1:0] sel;				//selected drive number
 
 reg   [1:0] drives;			//number of currently connected floppy drives (1-4)
 reg         no_drives;		//this machine has none at all (CD32, CDTV)
+reg         no_port = 1'b0;	//and nothing can be attached either (CD32)
 
 reg   [3:0] _disk_change;
 reg         _step_del;
@@ -254,7 +262,10 @@ assign _exsel[3] = (floppy_ext_drive[2:0]  == 3'd4) ? _sel[0] :
                    (floppy_ext_drive[8:6]  == 3'd4) ? _sel[2] :
                    (floppy_ext_drive[11:9] == 3'd4) ? _sel[3] : 1'b1;
 
-assign sel_external    = ((~_exsel[0]) | (~_exsel[1]) | (~_exsel[2]) | (~_exsel[3])) & enable_mister_floppy;
+// A CD32 has no floppy port, so a drive mapped in a config or .mgl carried
+// over from another machine must not appear: trackdisk.device would open a
+// unit for it and spend ~19 KB of chip RAM on its track buffer.
+assign sel_external    = ((~_exsel[0]) | (~_exsel[1]) | (~_exsel[2]) | (~_exsel[3])) & enable_mister_floppy & ~no_port;
 // AmigaCD retiming, 2026-08-03. These two tested the selected drive's flux
 // mode as disk_fluxmode[sel], where sel is a priority encoder over _sel. That
 // put an encoder plus a 4:1 mux in the fast path, and the timing report had
@@ -271,7 +282,10 @@ assign sel_external    = ((~_exsel[0]) | (~_exsel[1]) | (~_exsel[2]) | (~_exsel[
 // at a time), and it is exactly the semantics upstream already applies to
 // write-protect and disk-change, which face the same question.
 wire [3:0] fluxmode_any = disk_fluxmode | disk_fluxdensitymode;
-wire       flux_selected = |(~_sel[3:0] & fluxmode_any);   // implies ~_selx
+// Not on a CD32 (no_port): a flux image mounted from a config would otherwise
+// bring a drive into being through the virtual flux drive, which knows nothing
+// of no_drives.
+wire       flux_selected = |(~_sel[3:0] & fluxmode_any) & ~no_port;   // implies ~_selx
 
 assign flux_inuse        = sel_external | flux_selected;
 assign virtualFloppyMode = flux_selected & ~sel_external;
@@ -488,6 +502,7 @@ always @(posedge clk) begin
   	if (reset) begin
   		drives    <= floppy_drives;
   		no_drives <= floppy_none;
+  		no_port   <= floppy_no_port;
   	end
   end
 end
@@ -775,7 +790,19 @@ assign _ready = flux_inuse ? (virtualFloppyMode ? _virtualFluxDataReady : _ready
 //--------------------------------------------------------------------------------------
 
 // For real disks this register is now more accurate, supports DSKBYT and associated bit properly
-assign dskbytr = (reg_address_in[8:1]==DSKBYTR[8:1]) ? {flux_inuse ? diskByteReady : 1'b1, (trackrd|trackwr),dsklen[14],syncWordNOW,4'b0000,diskByte} : 16'h00_00;
+// WORDEQUAL and DSKBYTE come from the PLL only while it is in use (a real
+// drive or a flux image). For an ADF the PLL is idle, and its fields hold a
+// stale comparison and the last flux byte; the ADF path has always returned
+// WORDEQUAL=1 and a zero byte, so a loader that polls DSKBYTR for sync keeps
+// seeing what classic Minimig gave it. Upstream a527fbb.
+assign dskbytr = (reg_address_in[8:1]==DSKBYTR[8:1]) ? {
+	flux_inuse ? diskByteReady : 1'b1,
+	(trackrd|trackwr),
+	dsklen[14],
+	flux_inuse ? syncWordNOW : 1'b1,
+	4'b0000,
+	flux_inuse ? diskByte : 8'h00
+} : 16'h00_00;
 
 //disk data byte and status read
 always @(posedge clk) begin

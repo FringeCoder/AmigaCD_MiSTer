@@ -827,6 +827,7 @@ paula PAULA1
 
 	.floppy_drives(floppy_config[3:2]),
 	.floppy_none(floppy_config[4]),
+	.floppy_no_port(cd32_machine),
 	.floppy_ext_drive(floppy_ext_drive),
 	.floppy_speed_allowed(floppy_config[0]),
 	.floppy_speed(floppy_speed),

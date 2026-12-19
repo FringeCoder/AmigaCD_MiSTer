@@ -109,6 +109,7 @@ module paula
 	// system configuration
 	input	  [1:0] floppy_drives,	//number of extra floppy drives
 	input	        floppy_none,	//machine has NO floppy drive at all (CD32, CDTV)
+	input         floppy_no_port,	//and no port to plug one into either (CD32)
 	input [11:0]   floppy_ext_drive, // external floppy drive config
 	input floppy_speed_allowed,
 	output floppy_speed,	// set to 1 if we allow fast speed
@@ -288,6 +289,7 @@ paula_floppy pf1
 	.fdd_led(fdd_led),
 	.floppy_drives(floppy_drives),
 	.floppy_none(floppy_none),
+	.floppy_no_port(floppy_no_port),
 	.floppy_ext_drive(floppy_ext_drive),
 	.floppy_speed_allowed(floppy_speed_allowed),
 	.floppy_speed(floppy_speed),

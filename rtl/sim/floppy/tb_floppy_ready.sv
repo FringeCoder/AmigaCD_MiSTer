@@ -43,6 +43,11 @@ module tb_floppy_ready;
 	reg         _motor = 1'b1;       // active low, motor off
 	reg  [1:0]  floppy_drives = 2'd0;
 	reg         floppy_none   = 1'b0;   // CD32 / CDTV: no drive at all
+	reg         floppy_no_port = 1'b0;  // CD32: no floppy port either
+	reg         enable_mf     = 1'b0;   // MiSTer Floppy on the user port
+	reg  [11:0] ext_drive     = 12'd0;  // real-drive mapping, 3 bits per unit
+	reg   [8:1] reg_addr      = 8'h00;
+	wire [15:0] data_out;
 
 	wire        _ready;
 
@@ -59,7 +64,7 @@ module tb_floppy_ready;
 	paula_floppy dut (
 		.clk(clk), .clk7_en(clk7_en), .clk7n_en(1'b0), .reset(reset),
 		.ntsc(1'b0), .sof(1'b0),
-		.enable(1'b0), .reg_address_in(8'h00), .data_in(16'h0000), .data_out(),
+		.enable(1'b0), .reg_address_in(reg_addr), .data_in(16'h0000), .data_out(data_out),
 		.dmal(), .dmas(),
 		._step(1'b1), .direc(1'b0), ._sel(_sel), .side(1'b1), ._motor(_motor),
 		._track0(), ._change(), ._ready(_ready), ._wprot(),
@@ -68,9 +73,10 @@ module tb_floppy_ready;
 		.fdd_led(),
 		.floppy_drives(floppy_drives),
 		.floppy_none(floppy_none),
-		.floppy_ext_drive(12'd0),
+		.floppy_no_port(floppy_no_port),
+		.floppy_ext_drive(ext_drive),
 		.floppy_speed_allowed(1'b0), .floppy_speed(),
-		.enable_mister_floppy(1'b0),          // keeps flux_inuse low, so _ready = _ready_adf
+		.enable_mister_floppy(enable_mf),     // low except in test 11, so _ready = _ready_adf
 		.trackdisp(), .secdisp(), .floppy_fwr(), .floppy_frd(),
 		.precomp(2'b00),
 		.USER_IN(7'h7F), .USER_OUT(),
@@ -242,6 +248,80 @@ module tb_floppy_ready;
 		repeat (8) @(posedge clk);
 		select_drive(0, 1);
 		check_ready("floppy_none cleared: df0 works again", 1'b1);
+
+		// ---- 10. DSKBYTR on an ADF does not leak the idle PLL ----------------
+		// WORDEQUAL and DSKBYTE come from the PLL only while it is in use. On
+		// an ADF the PLL is idle and holds a stale comparison and the last
+		// flux byte; classic Minimig returns WORDEQUAL=1 and a zero byte there,
+		// and so does upstream since a527fbb. Force the stale state the PLL
+		// could be left in and check none of it shows.
+		force dut.syncWordNOW = 1'b0;
+		force dut.diskByte    = 8'hA5;
+		@(negedge clk);
+		reg_addr = 8'h0d;                     // DSKBYTR = $01A, address bits [8:1]
+		repeat (2) @(posedge clk);
+		if (dut.flux_inuse !== 1'b0) begin
+			$display("FAIL: flux_inuse set on an ADF-only machine");
+			errors = errors + 1;
+		end
+		if (data_out[12] !== 1'b1 || data_out[7:0] !== 8'h00) begin
+			$display("FAIL: DSKBYTR on an ADF = %h, wanted WORDEQUAL=1 and byte 00", data_out);
+			errors = errors + 1;
+		end else $display("ok:   DSKBYTR on an ADF = %h (WORDEQUAL=1, byte 00)", data_out);
+		@(negedge clk);
+		reg_addr = 8'h00;
+		release dut.syncWordNOW;
+		release dut.diskByte;
+
+		// ---- 11. a CD32 has no floppy port -----------------------------------
+		// floppy_none only removes the emulated drives. A CDTV has an external
+		// drive port, so a MiSTer Floppy drive mapped to it must still appear;
+		// a CD32 has none, so neither the mapped real drive nor a flux image
+		// (the virtual flux drive) may bring a drive into being there.
+		@(negedge clk);
+		floppy_drives  = 2'd0;
+		floppy_none    = 1'b1;
+		floppy_no_port = 1'b0;                // CDTV first
+		reset = 1'b1;
+		repeat (20) @(posedge clk);
+		@(negedge clk);
+		reset = 1'b0;
+		repeat (20) @(posedge clk);
+		@(negedge clk);
+		enable_mf = 1'b1;
+		ext_drive = 12'o0001;                 // df0 -> real drive 1
+		select_drive(0, 0);
+		if (dut.sel_external !== 1'b1) begin
+			$display("FAIL: CDTV lost the external drive mapped to df0");
+			errors = errors + 1;
+		end else $display("ok:   CDTV keeps the external drive mapped to df0");
+
+		@(negedge clk);
+		floppy_no_port = 1'b1;                // now a CD32
+		reset = 1'b1;
+		repeat (20) @(posedge clk);
+		@(negedge clk);
+		reset = 1'b0;
+		repeat (20) @(posedge clk);
+		select_drive(0, 0);
+		if (dut.sel_external !== 1'b0 || dut.flux_inuse !== 1'b0) begin
+			$display("FAIL: CD32 sees the external drive (sel_external=%b flux_inuse=%b)",
+			         dut.sel_external, dut.flux_inuse);
+			errors = errors + 1;
+		end else $display("ok:   CD32 ignores the external drive mapped to df0");
+
+		@(negedge clk);
+		enable_mf = 1'b0;
+		ext_drive = 12'd0;
+		dut.disk_fluxmode        = 4'b0001;   // an IPF/SCP mounted from a config
+		dut.disk_fluxdensitymode = 4'b0001;
+		dut.disk_present         = 4'b0001;
+		select_drive(0, 1);
+		if (dut.flux_inuse !== 1'b0 || _ready !== 1'b1) begin
+			$display("FAIL: CD32 sees a flux image in df0 (flux_inuse=%b _ready=%b)",
+			         dut.flux_inuse, _ready);
+			errors = errors + 1;
+		end else $display("ok:   CD32 ignores a flux image in df0");
 
 		if (errors == 0) $display("RUN: PASS");
 		else             $display("RUN: FAIL (%0d)", errors);
