@@ -2366,6 +2366,7 @@ minimig minimig
 	.toccata_aud_right(toccata_aud_right),
 
 	.cdtv_mode    (cdtv_mode        ),
+	.cd32_machine (cd32_machine     ),
 
 	// CDTV bridge — short-circuit data path back up to cpu_wrapper.
 	.cdtv_din            (cdtv_din_w           ),
