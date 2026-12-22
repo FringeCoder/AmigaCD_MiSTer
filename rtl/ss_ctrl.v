@@ -965,6 +965,11 @@ reg [15:0] peek_low;
 reg        peek_low_held;
 // Watchdog on one SDRAM word of the scan. See SCAN_TIMEOUT.
 reg [23:0] scan_wd;
+// scan_wd's two limits, decided as it is counted: scan_at is scan_wd ==
+// SCAN_TIMEOUT, scan_over is scan_wd == SCAN_TIMEOUT + 1. Comparing the 24 bits
+// in the state machine put them in front of load_busy (L, seed lottery row 69).
+reg        scan_at;
+reg        scan_over;
 
 // ---------------------------------------------------------------- crc
 
@@ -1024,6 +1029,7 @@ wire word_busy = crc_busy || pending_valid || ddr_write;
 
 reg [5:0]  state;
 always @(posedge clk) if (state == S_IDLE) fast_ena_q <= fast_ena;   // see core_words
+always @(posedge clk) hdr_len_bad <= (hdr_length < MIN_LENGTH) || (hdr_length > MAX_LENGTH);
 reg [23:0] word_idx;      // 32-bit word index within the window
 reg [31:0] pending_word;
 reg        pending_valid;
@@ -1036,6 +1042,7 @@ reg [23:0] rd_idx;        // 32-bit word index being read
 reg [63:0] rd_data;       // the 64-bit DDR3 word that contains it
 reg [5:0]  rd_ret;        // state to resume in once rd_data is valid
 reg [31:0] hdr_length;
+reg        hdr_len_bad;   // hdr_length out of range; two header reads old when used
 reg [31:0] want_crc;
 reg [23:0] pay_idx;       // payload word index, 0 .. CORE_WORDS
 
@@ -1308,6 +1315,8 @@ always @(posedge clk) begin
 		clut_wr_data     <= 32'd0;
 		kick_pairs       <= 24'd0;
 		scan_wd          <= 24'd0;
+		scan_at <= 1'b0;
+		scan_over <= 1'b0;
 		// Nothing matches until a read has actually happened. Every restore
 		// issues its header reads long before the first pay_held test, so this
 		// only has to be a value the first comparison cannot accidentally hit.
@@ -1461,6 +1470,8 @@ always @(posedge clk) begin
 				peek_timeout  <= 1'b0;
 				peek_ack_cnt  <= 8'd0;
 				scan_wd       <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				peek_cur      <= peek_addr;
 				peek_words    <= 4'd0;
 				peek_low_held <= 1'b0;
@@ -1488,6 +1499,8 @@ always @(posedge clk) begin
 			if (quiesced) begin
 				peek_scan_d  = 1'b1;   // borrow the SDRAM CPU port
 				scan_wd   <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				state     <= S_PEEK_ISSUE;
 			end
 			else if (timeout) begin
@@ -1502,6 +1515,8 @@ always @(posedge clk) begin
 			dma_base      <= peek_cur;
 			peek_low_held <= 1'b0;
 			scan_wd       <= 24'd0;
+			scan_at <= 1'b0;
+			scan_over <= 1'b0;
 			state         <= S_PEEK_WAIT;
 		end
 
@@ -1520,9 +1535,11 @@ always @(posedge clk) begin
 			// nothing has been written, so giving up is a clean rollback. A
 			// peek that finds no port simply reports nothing.
 			scan_wd <= scan_wd + 24'd1;
+			scan_at   <= (scan_wd == SCAN_TIMEOUT - 24'd1);
+			scan_over <= (scan_wd == SCAN_TIMEOUT);
 			if (sd_ready && peek_ack_cnt != 8'hFF) peek_ack_cnt <= peek_ack_cnt + 8'd1;
 
-			if (scan_wd > SCAN_TIMEOUT) begin
+			if (scan_over) begin
 				peek_scan_d   = 1'b0;
 				peek_busy    <= 1'b0;
 				peek_timeout <= 1'b1;
@@ -1530,6 +1547,8 @@ always @(posedge clk) begin
 			end
 			else if (dma_word_valid) begin
 				scan_wd <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				if (!peek_low_held) begin
 					peek_low      <= dma_word_out;
 					peek_low_held <= 1'b1;
@@ -1589,6 +1608,8 @@ always @(posedge clk) begin
 			dma_base      <= kick_addr;
 			kick_low_held <= 1'b0;
 			scan_wd       <= 24'd0;
+			scan_at <= 1'b0;
+			scan_over <= 1'b0;
 			state         <= S_KICK_WAIT;
 		end
 
@@ -1612,6 +1633,8 @@ always @(posedge clk) begin
 
 			if (dma_word_valid) begin
 				scan_wd <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				if (!kick_low_held) begin
 					kick_low      <= dma_word_out;
 					kick_low_held <= 1'b1;
@@ -1624,7 +1647,7 @@ always @(posedge clk) begin
 					state         <= S_KICK_DRAIN;
 				end
 			end
-			else if (scan_wd == SCAN_TIMEOUT) begin
+			else if (scan_at) begin
 				rom_scan <= 1'b0;
 				// Restore: refuse. Nothing was written, but the machine is
 				// frozen by now, so load_reject drops restore_busy and lets
@@ -1633,7 +1656,10 @@ always @(posedge clk) begin
 				if (kick_ret == S_L_KICK_CHK) load_reject(FAIL_QUIESCE);
 				else                          state <= S_FAIL;
 			end
-			else scan_wd <= scan_wd + 24'd1;
+			else begin
+				scan_wd <= scan_wd + 24'd1;
+				scan_at <= (scan_wd == SCAN_TIMEOUT - 24'd1);
+			end
 		end
 
 		// Second word of the pair, own transfer -- see S_CHIP_ISSUE2. This is
@@ -2224,7 +2250,7 @@ always @(posedge clk) begin
 		// otherwise produce -- the user can act on "wrong core", not on
 		// "corrupt".
 		S_L_LEN_CHK: begin
-			if ((hdr_length < MIN_LENGTH) || (hdr_length > MAX_LENGTH) ||
+			if (hdr_len_bad ||
 			    (rd_data[31:0] != CORE_WORDS_32))
 				load_reject(FAIL_LENGTH);
 			else begin

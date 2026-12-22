@@ -690,6 +690,18 @@ jobs:
           set -euo pipefail
           bash rtl/sim/tg68kdata/run.sh
 
+      # sys/ascal.vhd carries local retimings (rtl/sim/ascal/ascal_local.patch):
+      # the polyphase sum registered ahead of its saturation, the luma maximum
+      # in two steps, the sweep's end of line and frame decided a step ahead.
+      # The patched scaler against the upstream one, twelve modes, every output
+      # on every clock. Falsified on 2026-12-22: each of the changes off by one
+      # or fed a wrong channel fails. A sys/ sync that drops the patch fails
+      # here too, on purpose.
+      - name: Scaler retimings are clock-exact (tb_ascal_equiv.vhd)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/ascal/run.sh
+
       # drive_sounds registers the DDR3 read data (dd_q) before its 4:1 sample
       # select, because the HPS port's readdata straight into smp missed setup
       # in 4 of 58 seeds. That costs one clock per read; this proves the module

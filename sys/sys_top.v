@@ -1430,6 +1430,7 @@ reg hdmi_out_hs;
 reg hdmi_out_vs;
 reg hdmi_out_de;
 reg [23:0] hdmi_out_d;
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [26:0] hdmi_mid;
 
 always @(posedge hdmi_tx_clk) begin
 	reg [23:0] hdmi_dv_data;
@@ -1455,10 +1456,11 @@ always @(posedge hdmi_tx_clk) begin
 	d  <= hdmi_dv_data;
 `endif
 
-	hdmi_out_hs <= hs;
-	hdmi_out_vs <= vs;
-	hdmi_out_de <= de;
-	hdmi_out_d  <= d;
+	// AmigaCD, not upstream: one more register between the source mux and the
+	// output registers, which sit at the pins: hs..d to hdmi_out_* was 7 ns of
+	// bare routing in a 6.7 ns period on some fits. Picture and syncs alike.
+	hdmi_mid <= {hs, vs, de, d};
+	{hdmi_out_hs, hdmi_out_vs, hdmi_out_de, hdmi_out_d} <= hdmi_mid;
 end
 
 assign HDMI_TX_HS = hdmi_out_hs;
