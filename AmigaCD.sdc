@@ -398,6 +398,15 @@ set_input_delay  -clock SDRAM_CLK_out -min [expr {$sdram_tOH + $sdram_trace_min}
 # never had.
 set sdram_launch [get_clocks {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}]
 
+# FMV card: read data from its DDR3 side (clk_114) to its bus side (clk_sys).
+# fmv_ddr writes mrdata and mline no later than the edge that toggles mack_t,
+# and changes them only for the next request. fmv_bus looks at them only once
+# the toggle is through two synchroniser stages, at least 35 ns on. Held by
+# handshake, as the buses above. Hold failed here by -0.246 (seed 6 of 963a31c)
+# and setup had under 0.1 ns left on five of eight seeds. mack_t stays timed.
+set_false_path -from {*fmv_ddr*|mline[*]}  -to {*fmv_bus*|c_wd[*]}
+set_false_path -from {*fmv_ddr*|mrdata[*]} -to {*fmv_bus*|rd_val[*]}
+
 # Read data comes back a cycle after the SDRAM launches it. sdram_ctrl captures
 # SDRAM_DQ into sdata_reg on the sysclk edges where sdram_state[0] is high
 # (sdram_ctrl.v:329), while SDRAM_CLK is the REGISTERED version of that same bit

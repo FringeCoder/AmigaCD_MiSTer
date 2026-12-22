@@ -1051,6 +1051,13 @@ reg [31:0] saved_crc;
 // ---------------------------------------------------------------- reader
 
 reg        load_req_d;
+// load_busy falls one clock behind the end of a load. It drives the CPU park,
+// the DDR3 port and the reset logic, so it sits far from this machine, and every
+// gate of a restore used to reach its enable in one clock: it was the endpoint
+// of nearly every path that failed here (L, seed lottery row 71). The decision
+// lands in load_fall instead. A request that rises on that one clock is seen on
+// the next: load_req_d waits with it.
+reg        load_fall;
 reg [23:0] rd_idx;        // 32-bit word index being read
 reg [63:0] rd_data;       // the 64-bit DDR3 word that contains it
 // The header's constant words, compared byte by byte as rd_data is loaded.
@@ -1065,8 +1072,16 @@ reg [31:0] hdr_length;
 reg        hdr_len_bad;   // hdr_length out of range; two header reads old when used
 reg [31:0] want_crc;
 reg [23:0] pay_idx;       // payload word index, 0 .. CORE_WORDS
+// pay_idx == CORE_WORDS_24 for the CRC walk, decided as pay_idx is counted.
+// pay_last is a clock behind pay_idx, and S_L_PAY_FEED, the only place that
+// reads it, comes at least two clocks after pay_idx last moved.
+reg        pay_last;
+reg        pay_end;
+localparam [23:0] CORE_LAST_SLOW = CORE_BASE_W[23:0] - 24'd1;
+localparam [23:0] CORE_LAST_FAST = CORE_BASE_W[23:0] + FAST_WORDS - 24'd1;
+always @(posedge clk) pay_last <= (pay_idx == (fast_ena_q ? CORE_LAST_FAST : CORE_LAST_SLOW));
 
-wire load_req_rise = load_req && !load_req_d;
+wire load_req_rise = load_req && !load_req_d && !load_fall;
 
 // The payload starts at window word 8, which is even, so each 64-bit read
 // carries two consecutive payload words and bit 0 of the payload index picks
@@ -1190,7 +1205,7 @@ task load_reject;
 begin
 	load_fail_code <= code;
 	load_fail      <= 1'b1;
-	load_busy      <= 1'b0;
+	load_fall      <= 1'b1;   // load_busy, one clock on
 	ddr_read       <= 1'b0;
 	fail_idx       <= {kick_pairs[15:0], scan_acks};
 	cache_flush    <= 1'b0;
@@ -1295,6 +1310,7 @@ always @(posedge clk) begin
 		load_fail        <= 1'b0;
 		load_fail_code   <= 4'd0;
 		load_req_d       <= 1'b0;
+		load_fall        <= 1'b0;
 		ddr_read         <= 1'b0;
 		ddr_write        <= 1'b0;
 		ddr_byteenable   <= 8'h00;
@@ -1364,7 +1380,9 @@ always @(posedge clk) begin
 		ser_word_in_valid <= 1'b0;
 		dma_start         <= 1'b0;
 		crc_init          <= 1'b0;
-		load_req_d        <= load_req;
+		if (!load_fall) load_req_d <= load_req;
+		load_fall         <= 1'b0;
+		if (load_fall) load_busy <= 1'b0;
 
 		// CRC byte feeder. It lives in this block, rather than one of its
 		// own, because queue_word() below also drives crc_shift and
@@ -2291,6 +2309,7 @@ always @(posedge clk) begin
 			want_crc <= rd_data[31:0];
 			crc_init <= 1'b1;
 			pay_idx  <= 24'd0;
+			pay_end  <= 1'b0;
 			state    <= S_L_PAY_FETCH;
 		end
 
@@ -2298,7 +2317,7 @@ always @(posedge clk) begin
 		// carries two consecutive payload words: fetch on the even index,
 		// reuse the held rd_data on the odd one.
 		S_L_PAY_FETCH: begin
-			if (pay_idx == CORE_WORDS_24) begin
+			if (pay_end) begin
 				// Wait for the feeder to drain before reading crc_value.
 				// The last word's final byte is still being presented to
 				// ss_crc32 while crc_wr is up, and is only folded into
@@ -2352,6 +2371,7 @@ always @(posedge clk) begin
 				if (pay_idx == 24'd0) file_kick_crc <= pay_word;
 				crc_word(pay_word);
 				pay_idx <= pay_idx + 24'd1;
+				pay_end <= pay_last;
 				state   <= S_L_PAY_FETCH;
 			end
 		end
@@ -2721,7 +2741,7 @@ always @(posedge clk) begin
 			dma_write_mode <= 1'b0;
 			cache_flush    <= 1'b0;
 			load_ok        <= 1'b1;
-			load_busy      <= 1'b0;
+			load_fall      <= 1'b1;   // load_busy, one clock on
 			state          <= S_IDLE;
 		end
 

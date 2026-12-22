@@ -258,8 +258,14 @@ ss_ctrl_ref #(.SAVE_FRAMES(FR), .LOAD_FRAMES(FR), .SCAN_TIMEOUT(24'd300),
 	.peek_timeout(r_peek_timeout)
 );
 
+// load_busy falls one clock after the reference's (load_fall in ss_ctrl.v), and
+// dbg_idx, which it steers, is not compared on that clock. Everything else is
+// compared on every clock.
+reg  r_lb_q = 0;
+always @(posedge clk) r_lb_q <= rst_n & r_load_busy;
+wire lb_tail = r_lb_q & ~r_load_busy;
 wire [8191:0] outs_d = {d_save_busy, d_save_ok, d_save_fail, d_load_busy, d_load_ok, d_load_fail, d_load_fail_code, d_state_out, d_state_we, d_freeze, d_rom_scan, d_cache_flush, d_clut_active, d_clut_addr, d_clut_wr_en, d_clut_wr_data, d_shadow_rd_addr, d_shadow_ld_we, d_shadow_ld_addr, d_shadow_ld_data, d_replay_start, d_sd_addr, d_sd_cs, d_sd_state, d_sd_uds_n, d_sd_lds_n, d_sd_cache_inhibit, d_sd_wr, d_ddr_address, d_ddr_writedata, d_ddr_byteenable, d_ddr_write, d_ddr_read, d_dbg_state, d_dbg_idx, d_dbg_kick_warn, d_dbg_kick_unstable, d_peek_data, d_peek_valid, d_peek_busy, d_peek_scan, d_pc_snapshot, d_kick_pair, d_peek_acks, d_peek_timeout};
-wire [8191:0] outs_r = {r_save_busy, r_save_ok, r_save_fail, r_load_busy, r_load_ok, r_load_fail, r_load_fail_code, r_state_out, r_state_we, r_freeze, r_rom_scan, r_cache_flush, r_clut_active, r_clut_addr, r_clut_wr_en, r_clut_wr_data, r_shadow_rd_addr, r_shadow_ld_we, r_shadow_ld_addr, r_shadow_ld_data, r_replay_start, r_sd_addr, r_sd_cs, r_sd_state, r_sd_uds_n, r_sd_lds_n, r_sd_cache_inhibit, r_sd_wr, r_ddr_address, r_ddr_writedata, r_ddr_byteenable, r_ddr_write, r_ddr_read, r_dbg_state, r_dbg_idx, r_dbg_kick_warn, r_dbg_kick_unstable, r_peek_data, r_peek_valid, r_peek_busy, r_peek_scan, r_pc_snapshot, r_kick_pair, r_peek_acks, r_peek_timeout};
+wire [8191:0] outs_r = {r_save_busy, r_save_ok, r_save_fail, (r_load_busy | lb_tail), r_load_ok, r_load_fail, r_load_fail_code, r_state_out, r_state_we, r_freeze, r_rom_scan, r_cache_flush, r_clut_active, r_clut_addr, r_clut_wr_en, r_clut_wr_data, r_shadow_rd_addr, r_shadow_ld_we, r_shadow_ld_addr, r_shadow_ld_data, r_replay_start, r_sd_addr, r_sd_cs, r_sd_state, r_sd_uds_n, r_sd_lds_n, r_sd_cache_inhibit, r_sd_wr, r_ddr_address, r_ddr_writedata, r_ddr_byteenable, r_ddr_write, r_ddr_read, r_dbg_state, (lb_tail ? d_dbg_idx : r_dbg_idx), r_dbg_kick_warn, r_dbg_kick_unstable, r_peek_data, r_peek_valid, r_peek_busy, r_peek_scan, r_pc_snapshot, r_kick_pair, r_peek_acks, r_peek_timeout};
 
 integer cyc = 0, mism = 0, own_bad = 0, freezes = 0, scans = 0, saves = 0, qtimeouts = 0, ptimeouts = 0, i;
 reg fz_q = 0, sc_q = 0, sb_q = 0, qt_q = 0, pt_q = 0;

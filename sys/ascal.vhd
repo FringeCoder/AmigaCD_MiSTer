@@ -515,7 +515,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
 
 	SIGNAL o_vfrac : unsigned(11 DOWNTO 0);
-	SIGNAL o_hfrac : arr_frac(0 TO 9);
+	SIGNAL o_hfrac : arr_frac(2 TO 9);
 	ATTRIBUTE ramstyle OF o_hfrac : SIGNAL IS "logic"; -- avoid blockram shift register
 
 	-- AmigaCD: o_hacc_next - 2*o_hsize, kept as a register beside it instead of
@@ -554,8 +554,8 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_vpix_inner : arr_pix(0 TO 6);
 
 	SIGNAL o_vpe : std_logic;
-	SIGNAL o_div : arr_div(0 TO 2); --uint12;
-	SIGNAL o_dir : arr_frac(0 TO 2);
+	SIGNAL o_div : arr_div(0 TO 3); --uint12;
+	SIGNAL o_dir : arr_frac(0 TO 3);
 	ATTRIBUTE ramstyle OF o_div, o_dir : SIGNAL IS "logic"; -- avoid blockram shift register
 	SIGNAL o_vdivi : unsigned(12 DOWNTO 0);
 	SIGNAL o_vdivr : unsigned(24 DOWNTO 0);
@@ -565,6 +565,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_vacpt_gt,o_vacpt_eq : boolean; -- AmigaCD: o_vacpt against o_ivsize
 	SIGNAL o_vacptl : unsigned(1 DOWNTO 0);
 	signal o_newres : integer range 0 to 3;
+	signal o_newres_nz : std_logic := '0'; -- o_newres > 0, decided a step ahead
 
 	-----------------------------------------------------------------------------
 	FUNCTION shift_ishift(shift : unsigned(0 TO 119);
@@ -1964,11 +1965,13 @@ BEGIN
 
 				IF (o_newres > 0) then
 					o_newres <= o_newres- 1;
+					o_newres_nz <= to_std_logic(o_newres > 1);
 				END IF;
 			END IF;
 
 			IF (swblack = '1' and o_fb_ena = '0' and (o_ihsize /= i_hrsize or o_ivsize /= i_vrsize)) then
 				o_newres <= 3;
+				o_newres_nz <= '1';
 			END IF;
 
 			-- Simultaneous change of input and output framebuffers
@@ -2334,7 +2337,7 @@ BEGIN
 					hpix_v:=(r=>o_fb_pal_dr(23 DOWNTO 16),g=>o_fb_pal_dr(15 DOWNTO 8),
 									 b=>o_fb_pal_dr(7 DOWNTO 0));
 				END IF;
-				IF (o_newres > 0) then
+				IF o_newres_nz = '1' then
 					hpix_v := (others => (others => '0'));
 				END IF;
 				o_hpix0<=hpix_v;
@@ -2642,7 +2645,15 @@ BEGIN
 					div_v:=div_v+to_unsigned(o_hsize*4,21);
 				END IF;
 				dir_v(5):=NOT div_v(20);
+			END IF;
+			-- Fourth register: o_hfrac(1) only fed o_hfrac(2), so the last step
+			-- of the divider takes that clock instead.
+			o_div(3)<=div_v;
+			o_dir(3)<=dir_v;
 
+			div_v:=o_div(3);
+			dir_v:=o_dir(3);
+			IF FRAC>6 THEN
 				IF div_v(20)='0' THEN
 					div_v:=div_v-to_unsigned(o_hsize*2,21);
 				ELSE
@@ -2652,8 +2663,8 @@ BEGIN
 			END IF;
 
 			-----------------------------------
-			o_hfrac(1)<=dir_v;
-			o_hfrac(2 TO 9) <= o_hfrac(1 TO 8);
+			o_hfrac(2)<=dir_v;
+			o_hfrac(3 TO 9) <= o_hfrac(2 TO 8);
 
 			o_copyv(1 TO 14)<=o_copyv(0 TO 13);
 			o_dcptv_clr(1 TO 12)<=o_dcpt_clr & o_dcptv_clr(1 TO 11);

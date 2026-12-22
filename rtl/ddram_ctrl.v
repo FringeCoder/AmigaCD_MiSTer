@@ -776,8 +776,17 @@ wire       wq_sel  = st0 & ~dw_sel & ~dr_sel & ~rd_sel0 & ~next_sel & (wq_n != 0
 wire       rd_sel  = rd_sel0;
 assign     wq_pop  = wq_sel & ~ram_busy;
 wire [28:3] ra_cpu  = (~ramshared && cpu_below_sb) ? cpu_dn : cpuAddr[28:3];
-wire [28:3] ra_next = wq_sel ? wh_a[28:3] : dw_sel ? dmaWriteAddr[28:3] : dr_sel ? dmaReadAddr[28:3] :
-                      (rd_sel & ~sb_hit) ? ra_cpu : nx_a;
+// The address is only looked at while ram_rd or ram_we is up, and those rise
+// only with one of the selects above. So it needs neither st0 nor the exact
+// selects, only their order: whenever one of them starts a command, this is that
+// command's address, and otherwise nobody reads it. stg_v and state used to
+// reach ram_addr through wr_first and every select in turn (seed lottery row
+// 71); now wr_first meets the address in the last mux only.
+(* keep *) wire        ra_dma  = ~wr_first & ((dma_write_req & ~dma_write_ack) |
+                                              (dma_read_req & ~dma_read_ack & ~dma_read_in_flight));
+(* keep *) wire [28:3] ra_rest = rd_1st ? (sb_hit ? nx_a : ra_cpu) :
+                                 (~cache_req & strm_on_e & ~sc_wait & ~sc_v_e & ~m2_req) ? nx_a : wh_a[28:3];
+wire [28:3] ra_next = ra_dma ? ((dma_write_req & ~dma_write_ack) ? dmaWriteAddr[28:3] : dmaReadAddr[28:3]) : ra_rest;
 
 always @(posedge sysclk) begin
 	wq_line_r     <= wq_line;

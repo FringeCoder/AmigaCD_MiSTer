@@ -1,7 +1,11 @@
 --- a/a/ascal.vhd
 +++ b/b/ascal.vhd
-@@ -518,8 +518,15 @@ ARCHITECTURE rtl OF ascal IS
- 	SIGNAL o_hfrac : arr_frac(0 TO 9);
+@@ -515,11 +515,18 @@
+ 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
+ 
+ 	SIGNAL o_vfrac : unsigned(11 DOWNTO 0);
+-	SIGNAL o_hfrac : arr_frac(0 TO 9);
++	SIGNAL o_hfrac : arr_frac(2 TO 9);
  	ATTRIBUTE ramstyle OF o_hfrac : SIGNAL IS "logic"; -- avoid blockram shift register
  
 +	-- AmigaCD: o_hacc_next - 2*o_hsize, kept as a register beside it instead of
@@ -16,15 +20,28 @@
  	SIGNAL o_hsp,o_vss : std_logic;
  	SIGNAL o_vcarrym,o_prim : boolean;
  	SIGNAL o_read,o_read_pre : std_logic;
-@@ -555,6 +562,7 @@ ARCHITECTURE rtl OF ascal IS
+@@ -547,16 +554,18 @@
+ 	SIGNAL o_vpix_inner : arr_pix(0 TO 6);
+ 
+ 	SIGNAL o_vpe : std_logic;
+-	SIGNAL o_div : arr_div(0 TO 2); --uint12;
+-	SIGNAL o_dir : arr_frac(0 TO 2);
++	SIGNAL o_div : arr_div(0 TO 3); --uint12;
++	SIGNAL o_dir : arr_frac(0 TO 3);
+ 	ATTRIBUTE ramstyle OF o_div, o_dir : SIGNAL IS "logic"; -- avoid blockram shift register
+ 	SIGNAL o_vdivi : unsigned(12 DOWNTO 0);
+ 	SIGNAL o_vdivr : unsigned(24 DOWNTO 0);
  	SIGNAL o_divstart : std_logic;
  	SIGNAL o_divrun : std_logic;
  	SIGNAL o_hacpt,o_vacpt : unsigned(11 DOWNTO 0);
 +	SIGNAL o_vacpt_gt,o_vacpt_eq : boolean; -- AmigaCD: o_vacpt against o_ivsize
  	SIGNAL o_vacptl : unsigned(1 DOWNTO 0);
  	signal o_newres : integer range 0 to 3;
++	signal o_newres_nz : std_logic := '0'; -- o_newres > 0, decided a step ahead
  
-@@ -1017,6 +1025,17 @@ ARCHITECTURE rtl OF ascal IS
+ 	-----------------------------------------------------------------------------
+ 	FUNCTION shift_ishift(shift : unsigned(0 TO 119);
+@@ -1017,6 +1026,17 @@
  		r0,r1,b0,b1,g0,g1 : signed(26 DOWNTO 0);
  	END RECORD;
  
@@ -42,7 +59,7 @@
  	SIGNAL o_h_poly_mem : arr_uv40(0 TO 2**FRAC-1);
  	SIGNAL o_v_poly_mem : arr_uv40(0 TO 2**FRAC-1);
  	SIGNAL o_a_poly_mem : arr_uv40(0 TO 2**FRAC-1);
-@@ -1029,8 +1048,9 @@ ARCHITECTURE rtl OF ascal IS
+@@ -1029,8 +1049,9 @@
  	SIGNAL o_poly_phase_a, o_poly_phase_a2, o_poly_phase_a3 : poly_phase_t;
  	SIGNAL o_poly_phase_b,o_poly_phase_b2,o_poly_phase_b3 : poly_phase_t;
  	SIGNAL o_v_poly_phase, o_v_poly_phase2, o_h_poly_phase, o_poly_phase, o_poly_phase1 : poly_phase_interp_t;
@@ -54,7 +71,7 @@
  	SIGNAL o_poly_lerp_ta, o_poly_lerp_tb : signed(9 DOWNTO 0);
  	SIGNAL o_h_poly_t,o_h_poly_t2,o_v_poly_t   : type_poly_t;
  
-@@ -1070,12 +1090,21 @@ ARCHITECTURE rtl OF ascal IS
+@@ -1070,12 +1091,21 @@
  		RETURN t;
  	END FUNCTION;
  
@@ -80,7 +97,7 @@
  		RETURN p;
  	END FUNCTION;
  
-@@ -1125,33 +1154,16 @@ ARCHITECTURE rtl OF ascal IS
+@@ -1125,33 +1155,16 @@
  	END FUNCTION;
  
  
@@ -107,12 +124,12 @@
 +			RETURN a;
  		ELSE
 -			v := p.g;
-+			RETURN b;
- 		END IF;
+-		END IF;
 -
 -		IF p.b > v THEN
 -			v := p.b;
--		END IF;
++			RETURN b;
+ 		END IF;
 -
 -		-- 100%
 -		-- v := "1111111";
@@ -121,7 +138,7 @@
  	END FUNCTION;
  BEGIN
  
-@@ -1868,6 +1880,7 @@ BEGIN
+@@ -1868,6 +1881,7 @@
  		VARIABLE hpix_v : type_pix;
  		VARIABLE hcarry_v,vcarry_v : boolean;
  		VARIABLE dif_v : natural RANGE 0 TO 8*OHRESH-1;
@@ -129,7 +146,21 @@
  		VARIABLE off_v : natural RANGE 0 TO 15;
  	BEGIN
  		IF o_reset_na='0' THEN
-@@ -2056,6 +2069,7 @@ BEGIN
+@@ -1951,11 +1965,13 @@
+ 
+ 				IF (o_newres > 0) then
+ 					o_newres <= o_newres- 1;
++					o_newres_nz <= to_std_logic(o_newres > 1);
+ 				END IF;
+ 			END IF;
+ 
+ 			IF (swblack = '1' and o_fb_ena = '0' and (o_ihsize /= i_hrsize or o_ivsize /= i_vrsize)) then
+ 				o_newres <= 3;
++				o_newres_nz <= '1';
+ 			END IF;
+ 
+ 			-- Simultaneous change of input and output framebuffers
+@@ -2056,6 +2072,7 @@
  
  			o_vacc_ini<=(o_vsize - o_ivsize + 8192) MOD 8192;
  			o_hacc_ini<=(o_hsize + o_ihsize + 8192) MOD 8192;
@@ -137,7 +168,7 @@
  
  			--Alternate phase
  			--o_vacc_ini<=o_ivsize;
-@@ -2093,12 +2107,16 @@ BEGIN
+@@ -2093,12 +2110,16 @@
  						o_vacc     <=o_vacc_ini;
  						o_vacc_next<=o_vacc_ini + 2*o_ivsize;
  						o_vacpt <=x"001";
@@ -154,7 +185,7 @@
  					END IF;
  					IF vcarry_v AND o_prim THEN
  						o_vacptl<=o_vacptl+1;
-@@ -2208,6 +2226,7 @@ BEGIN
+@@ -2208,6 +2229,7 @@
  						o_ihsizem<=o_ihsize + o_off(0) - 2;
  						o_hacc     <=o_hacc_ini;
  						o_hacc_next<=o_hacc_ini + 2*o_ihsize;
@@ -162,7 +193,7 @@
  						o_hacpt    <=x"000";
  						o_dcpt_clr <= '1';
  						o_dshi<=2;
-@@ -2237,16 +2256,24 @@ BEGIN
+@@ -2237,16 +2259,24 @@
  				WHEN sCOPY =>
  					-- dshi : Force shift first two or three pixels of each line
  					IF o_dshi=0 THEN
@@ -192,7 +223,16 @@
  						o_dcpt_inc <= '1';
  					ELSE
  						o_dshi<=o_dshi-1;
-@@ -2411,10 +2438,12 @@ BEGIN
+@@ -2307,7 +2337,7 @@
+ 					hpix_v:=(r=>o_fb_pal_dr(23 DOWNTO 16),g=>o_fb_pal_dr(15 DOWNTO 8),
+ 									 b=>o_fb_pal_dr(7 DOWNTO 0));
+ 				END IF;
+-				IF (o_newres > 0) then
++				IF o_newres_nz = '1' then
+ 					hpix_v := (others => (others => '0'));
+ 				END IF;
+ 				o_hpix0<=hpix_v;
+@@ -2411,10 +2441,12 @@
  			END IF;
  
  			IF o_v_poly_use_adaptive='1' THEN
@@ -207,7 +247,7 @@
  				o_a_poly_addr<=to_integer(hfrac3_v);
  			END IF;
  
-@@ -2429,7 +2458,7 @@ BEGIN
+@@ -2429,7 +2461,7 @@
  
  			o_h_poly_phase_a2<=o_h_poly_phase_a;
  			o_v_poly_phase_a2<=o_v_poly_phase_a;
@@ -216,7 +256,34 @@
  
  			-- C5 / HC5 / VC6
  			o_poly_lerp_ta<=signed(to_unsigned(256,10) - resize(o_poly_lum1,10));
-@@ -2696,8 +2725,8 @@ BEGIN
+@@ -2613,7 +2645,15 @@
+ 					div_v:=div_v+to_unsigned(o_hsize*4,21);
+ 				END IF;
+ 				dir_v(5):=NOT div_v(20);
++			END IF;
++			-- Fourth register: o_hfrac(1) only fed o_hfrac(2), so the last step
++			-- of the divider takes that clock instead.
++			o_div(3)<=div_v;
++			o_dir(3)<=dir_v;
+ 
++			div_v:=o_div(3);
++			dir_v:=o_dir(3);
++			IF FRAC>6 THEN
+ 				IF div_v(20)='0' THEN
+ 					div_v:=div_v-to_unsigned(o_hsize*2,21);
+ 				ELSE
+@@ -2623,8 +2663,8 @@
+ 			END IF;
+ 
+ 			-----------------------------------
+-			o_hfrac(1)<=dir_v;
+-			o_hfrac(2 TO 9) <= o_hfrac(1 TO 8);
++			o_hfrac(2)<=dir_v;
++			o_hfrac(3 TO 9) <= o_hfrac(2 TO 8);
+ 
+ 			o_copyv(1 TO 14)<=o_copyv(0 TO 13);
+ 			o_dcptv_clr(1 TO 12)<=o_dcpt_clr & o_dcptv_clr(1 TO 11);
+@@ -2696,8 +2736,8 @@
  			-- C9 : Apply Polyphase
  			o_h_poly_t<=poly_calc(o_h_poly_phase,o_hpixq(8));
  
@@ -227,7 +294,7 @@
  
  			-- C11 : Select interpoler ----------------------------
  			o_wadl<=o_dcptv(14);
-@@ -2707,7 +2736,7 @@ BEGIN
+@@ -2707,7 +2747,7 @@
  			CASE o_hmode(2 DOWNTO 0) IS
  				WHEN "000"  => -- Nearest
  					IF MASK(MASK_NEAREST)='1' THEN
@@ -236,7 +303,7 @@
  				 END IF;
  				WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
  					IF MASK(MASK_BILINEAR)='1' OR
-@@ -2720,7 +2749,7 @@ BEGIN
+@@ -2720,7 +2760,7 @@
  					END IF;
  				WHEN OTHERS => -- PolyPhase
  					IF MASK(MASK_POLY)='1' THEN
@@ -245,7 +312,7 @@
  					END IF;
  			END CASE;
  			------------------------------------------------------
-@@ -2776,16 +2805,18 @@ BEGIN
+@@ -2776,16 +2816,18 @@
  
  			IF o_ce='1' THEN
  				-- Output pixels count
@@ -266,7 +333,7 @@
  						o_vcpt_pre3<=0;
  					ELSIF o_vrr_sync2 THEN
  						o_vcpt_pre3<=o_vsstart;
-@@ -2801,8 +2832,8 @@ BEGIN
+@@ -2801,8 +2843,8 @@
  
  				o_end(0)<=to_std_logic(o_vcpt>=o_vdisp);
  				o_dev(0)<=to_std_logic(o_hcpt<o_hdisp AND o_vcpt<o_vdisp);
@@ -277,7 +344,7 @@
  				o_hsv(0)<=to_std_logic(o_hcpt>=o_hsstart AND o_hcpt<o_hsend);
  				o_vsv(0)<=to_std_logic((o_vcpt=o_vsstart AND o_hcpt>=o_hsstart) OR
  											  (o_vcpt>o_vsstart AND o_vcpt<o_vsend) OR
-@@ -2812,7 +2843,8 @@ BEGIN
+@@ -2812,7 +2854,8 @@
  				o_hsv(1 TO 11)<=o_hsv(0 TO 10);
  				o_vsv(1 TO 11)<=o_vsv(0 TO 10);
  				o_dev(1 TO 11)<=o_dev(0 TO 10);
@@ -287,7 +354,7 @@
  				o_end(1 TO 11)<=o_end(0 TO 10);
  
  				IF o_run='0' THEN
-@@ -2824,6 +2856,10 @@ BEGIN
+@@ -2824,6 +2867,10 @@
  				END IF;
  			END IF;
  
@@ -298,7 +365,7 @@
  			o_vcpt_sync2<=o_vcpt_sync;
  			o_vrr_min<=(o_vcpt_sync2<o_vtotal);
  			o_vrr_min2<=o_vrr_min;
-@@ -2850,6 +2886,7 @@ BEGIN
+@@ -2850,6 +2897,7 @@
  	VSCAL:PROCESS(o_clk) IS
  		VARIABLE pixq_v : arr_pix(0 TO 3);
  		VARIABLE vlumpix_v : type_pix;
@@ -306,7 +373,7 @@
  		VARIABLE r1_v, r2_v : natural RANGE 0 TO OHRESH-1;
  		VARIABLE fracnn_v : std_logic;
  		VARIABLE o_l0_v, o_l1_v, o_l2_v, o_l3_v : type_pix;
-@@ -2911,13 +2948,13 @@ BEGIN
+@@ -2911,13 +2959,13 @@
  				o_vpix_inner(1 TO 5)<=o_vpix_inner(0 TO 4);
  
  				-- CYCLE 8
@@ -322,7 +389,7 @@
  					IF fracnn_v = '0' THEN
  						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_inner(5), o_vpix_outer(1), o_vpix_outer(1));
  					ELSE
-@@ -2980,8 +3017,8 @@ BEGIN
+@@ -2980,8 +3028,8 @@
  				-- C10 : Apply polyphase
  				o_v_poly_t<=poly_calc(o_v_poly_phase,o_vpixq);
  
@@ -333,7 +400,7 @@
  
  				-- CYCLE 12 -----------------------------------------
  				o_hs<=o_hsv(11);
-@@ -2993,12 +3030,13 @@ BEGIN
+@@ -2993,12 +3041,13 @@
  				o_b<=x"00";
  				o_brd<= not o_pev(11);
  
@@ -350,7 +417,7 @@
  						END IF;
  					WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
  						IF MASK(MASK_BILINEAR)='1' OR
-@@ -3016,9 +3054,9 @@ BEGIN
+@@ -3016,9 +3065,9 @@
  
  					WHEN OTHERS => -- Polyphase
  						IF MASK(MASK_POLY)='1' THEN

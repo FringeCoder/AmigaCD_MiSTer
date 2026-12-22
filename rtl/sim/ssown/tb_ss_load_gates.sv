@@ -241,8 +241,14 @@ ss_ctrl_ref #(.SAVE_FRAMES(FR), .LOAD_FRAMES(FR), .SCAN_TIMEOUT(24'd300),
 	.peek_timeout(r_peek_timeout)
 );
 
+// load_busy falls one clock after the reference's (load_fall in ss_ctrl.v), and
+// dbg_idx, which it steers, is not compared on that clock. Everything else is
+// compared on every clock.
+reg  r_lb_q = 0;
+always @(posedge clk) r_lb_q <= rst_n & r_load_busy;
+wire lb_tail = r_lb_q & ~r_load_busy;
 wire [8191:0] outs_d = {d_save_busy, d_save_ok, d_save_fail, d_load_busy, d_load_ok, d_load_fail, d_load_fail_code, d_state_out, d_state_we, d_freeze, d_rom_scan, d_cache_flush, d_clut_active, d_clut_addr, d_clut_wr_en, d_clut_wr_data, d_shadow_rd_addr, d_shadow_ld_we, d_shadow_ld_addr, d_shadow_ld_data, d_replay_start, d_sd_addr, d_sd_cs, d_sd_state, d_sd_uds_n, d_sd_lds_n, d_sd_cache_inhibit, d_sd_wr, d_ddr_address, d_ddr_writedata, d_ddr_byteenable, d_ddr_write, d_ddr_read, d_dbg_state, d_dbg_idx, d_dbg_kick_warn, d_dbg_kick_unstable, d_peek_data, d_peek_valid, d_peek_busy, d_peek_scan, d_pc_snapshot, d_kick_pair, d_peek_acks, d_peek_timeout};
-wire [8191:0] outs_r = {r_save_busy, r_save_ok, r_save_fail, r_load_busy, r_load_ok, r_load_fail, r_load_fail_code, r_state_out, r_state_we, r_freeze, r_rom_scan, r_cache_flush, r_clut_active, r_clut_addr, r_clut_wr_en, r_clut_wr_data, r_shadow_rd_addr, r_shadow_ld_we, r_shadow_ld_addr, r_shadow_ld_data, r_replay_start, r_sd_addr, r_sd_cs, r_sd_state, r_sd_uds_n, r_sd_lds_n, r_sd_cache_inhibit, r_sd_wr, r_ddr_address, r_ddr_writedata, r_ddr_byteenable, r_ddr_write, r_ddr_read, r_dbg_state, r_dbg_idx, r_dbg_kick_warn, r_dbg_kick_unstable, r_peek_data, r_peek_valid, r_peek_busy, r_peek_scan, r_pc_snapshot, r_kick_pair, r_peek_acks, r_peek_timeout};
+wire [8191:0] outs_r = {r_save_busy, r_save_ok, r_save_fail, (r_load_busy | lb_tail), r_load_ok, r_load_fail, r_load_fail_code, r_state_out, r_state_we, r_freeze, r_rom_scan, r_cache_flush, r_clut_active, r_clut_addr, r_clut_wr_en, r_clut_wr_data, r_shadow_rd_addr, r_shadow_ld_we, r_shadow_ld_addr, r_shadow_ld_data, r_replay_start, r_sd_addr, r_sd_cs, r_sd_state, r_sd_uds_n, r_sd_lds_n, r_sd_cache_inhibit, r_sd_wr, r_ddr_address, r_ddr_writedata, r_ddr_byteenable, r_ddr_write, r_ddr_read, r_dbg_state, (lb_tail ? d_dbg_idx : r_dbg_idx), r_dbg_kick_warn, r_dbg_kick_unstable, r_peek_data, r_peek_valid, r_peek_busy, r_peek_scan, r_pc_snapshot, r_kick_pair, r_peek_acks, r_peek_timeout};
 
 // ---- memories. SDRAM: contents are a function of the address, plus one bit of
 // ROM that can be flipped. DDR3: the slot and the fast RAM window.
@@ -260,12 +266,14 @@ integer    lat = 0, k;
 integer cyc = 0, mism = 0, wrong = 0, saves = 0, loads = 0, kind, n, bitn;
 integer cnt [0:9];
 reg [3:0] want;
+reg        tail = 0;     // the last phase, where the two part by design
+integer    tails = 0, tail_bad = 0;
 reg [63:0] keep;
 integer    keep_a;
 
 always @(negedge clk) begin
 	cyc = cyc + 1;
-	if (outs_d !== outs_r) begin
+	if (!tail && outs_d !== outs_r) begin
 		if (mism < 5) $display("MISMATCH cyc %0d, load kind %0d: an output differs from ss_ctrl_ref", cyc, kind);
 		mism = mism + 1;
 	end
@@ -351,10 +359,27 @@ initial begin
 		slot[keep_a] = keep; rom_flip = 0;
 		repeat (5) step;
 	end
+	// A request that rises on the very clock load_busy still trails: ss_ctrl
+	// must see it one clock later, with load_busy down for a clock in between, so
+	// that AmigaCD.sv sees it rise. The reference takes it at once, so the two
+	// part here and only ss_ctrl is watched.
+	for (loads = 0; loads < 8; loads = loads + 1) begin
+		rst_n = 0; tail = 1; repeat (4) step; rst_n = 1; repeat (4) step;
+		keep = slot[1]; slot[1][3:0] = ~slot[1][3:0];
+		load_req = 1; step; n = 0;
+		while (!dut.load_fall && n < 60000) begin step; n = n + 1; end
+		load_req = 1; @(posedge clk); #1;
+		if (d_load_busy !== 1'b0) tail_bad = tail_bad + 1;
+		@(posedge clk); #1;
+		if (d_load_busy !== 1'b1 || d_load_fail !== 1'b0) tail_bad = tail_bad + 1;
+		tails = tails + 1; slot[1] = keep; load_req = 0;
+	end
+	loads = LOADS;
+	$display("requests on load_busy's last clock %0d, missed or merged %0d", tails, tail_bad);
 	$display("cycles %0d, saves %0d, loads %0d (magic %0d version %0d core %0d length %0d+%0d intact %0d crc %0d payload %0d rom %0d length ok %0d), wrong %0d, output mismatches %0d",
 		cyc, saves, loads, cnt[0], cnt[1], cnt[2], cnt[3], cnt[4], cnt[5], cnt[6], cnt[7], cnt[8], cnt[9], wrong, mism);
 	n = 0; for (k = 0; k < 10; k = k + 1) if (cnt[k] < 3) n = n + 1;
-	if (wrong == 0 && mism == 0 && n == 0) $display("RUN: PASS"); else $display("RUN: FAIL");
+	if (wrong == 0 && mism == 0 && n == 0 && tail_bad == 0) $display("RUN: PASS"); else $display("RUN: FAIL");
 	$finish;
 end
 endmodule

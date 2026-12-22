@@ -34,6 +34,7 @@ bilinear -gMODE_G=9 -gSEED_G=10
 sharp -gMODE_G=10 -gSEED_G=11
 bicubic -gMODE_G=11 -gSEED_G=12
 fb -gMODE_G=9 -gFB_G=56 -gSEED_G=13
+newres -gMODE_G=9 -gSWB_G=1 -gFRAMES_G=9 -gSEED_G=15
 fb_wide -gMODE_G=9 -gFB_G=2000 -gSEED_G=14
 E
 ok=1

@@ -65,8 +65,11 @@ reg  [28:1] da = 0; reg dcs = 0, dwe = 0, dl = 0, du = 0; reg [15:0] dwd = 0;
 	wire [7:0] P``bc, P``be; wire [28:0] P``a; wire P``rd, P``we, P``m2v, P``m2w, P``barack, P``ssv, P``ssw, P``ssi; \
 	wire [63:0] P``din, P``m2q, P``ssq; wire [15:0] P``q, P``qh, P``dq; wire P``rdy, P``rdyl, P``dack; \
 	wire [39:0] P``dbg; wire [127:0] P``dbgh;
-`define ALL(P) {P``bc, P``be, P``a, P``rd, P``we, P``m2v, P``m2w, P``barack, P``ssv, P``ssw, P``ssi, \
-	P``din, P``m2q, P``ssq, P``q, P``qh, P``dq, P``rdy, P``rdyl, P``dack, P``dbg, P``dbgh}
+// The address is compared while a command is up: ddram_ctrl leaves it free
+// otherwise (ra_rest in ddram_ctrl.v), and so are dbg_hps's words 4 and 5.
+`define ALL(P) {P``bc, P``be, (P``a & {29{P``rd | P``we}}), P``rd, P``we, P``m2v, P``m2w, P``barack, P``ssv, P``ssw, P``ssi, \
+	P``din, P``m2q, P``ssq, P``q, P``qh, P``dq, P``rdy, P``rdyl, P``dack, P``dbg, \
+	(P``dbgh & ((P``rd | P``we) ? {128{1'b1}} : {32'hFFFFFFFF, 16'h0000, 16'hE000, 64'hFFFFFFFFFFFFFFFF}))}
 `WIRES(d_)
 `WIRES(r_)
 ddram_ctrl     dut   (`PORTS(d_));
