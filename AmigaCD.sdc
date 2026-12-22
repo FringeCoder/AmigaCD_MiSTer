@@ -267,11 +267,13 @@ set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_data[*]} -to {*a2065_ddram*
 set_false_path -from {*a2065_ddr3_mailbox*|a2065_int2}       -to {*a2065_inst|int2_s1}
 
 # The read data registers into the TG68K: two clk_114 periods, by construction.
-# AmigaCD.sv's cpu_rdgate gives the TG68K a ready, and lets its data through,
-# only when the controller's ack was up on the edge before, inside a select
-# (ram_cs) that has been up over both edges -- registered terms only, since
-# row 30 -- and ANDs the data with that same condition. So on any clk_sys edge
-# either the TG68K's input is a constant zero or the data was loaded at least
+# AmigaCD.sv's cpu_rdgate gives the TG68K a ready only when the controller's
+# ack was up on the edge before, inside a select (ram_cs) that has been up over
+# both edges -- registered terms only, since row 30. The TG68K takes its data
+# bus only when that ready lets it step, and what the bus holds on any other
+# clock makes no difference to it (rtl/sim/tg68kdata: two kernels in lockstep,
+# one fed garbage). So on any clk_sys edge either the TG68K's registers do not
+# load, or the data was loaded at least
 # two clk_114 edges earlier (cpu_cache_new loads its read data registers only
 # on the edge its ack rises, and ack falls with the select). Those are cpu_dat_q
 # in ram1, and in ram2 the candidate words rq_* and the way select rd_sel /
@@ -287,7 +289,7 @@ set_multicycle_path -start -setup 2 -from $rd_launch -to {emu|cpu_wrapper|cpu_in
 set_multicycle_path -start -hold  1 -from $rd_launch -to {emu|cpu_wrapper|cpu_inst_p|*}
 
 # The same registers into the fx68k's Irc and dbin, the only places it takes
-# its data bus. It sees the ungated data, but samples DTACK on enPhi2 and keeps
+# its data bus. It has no such ready: it samples DTACK on enPhi2 and keeps
 # the word captured on the enPhi2 after the one that saw DTACK low, a CPU clock
 # (16 clk_114) later. What it captures on the enPhi2s before that, while the
 # cycle waits, can be the data as it changes, and is overwritten unread. Two

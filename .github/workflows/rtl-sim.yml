@@ -661,12 +661,11 @@ jobs:
 
       # The TG68K takes a RAM read only once the data under it is two clk_114
       # periods old (AmigaCD.sv's cpu_rdgate: ready = ack one clk_114 late
-      # inside an unbroken select, registered terms only, and data ANDed with
-      # it), which is what AmigaCD.sdc's multicycle from the caches' read data
+      # inside an unbroken select, registered terms only), which is what AmigaCD.sdc's multicycle from the caches' read data
       # registers into the TG68K rests on. Runs the real sdram_ctrl and
       # ddram_ctrl under AmigaCD.sv's handshake, in all three CPU modes, plus
       # two standalone caches on random inputs: data stable under the gate and
-      # the ack still up (A), zero outside it (B), the taken word is the ack
+      # the ack still up (A), passed as it is (B), the taken word is the ack
       # word (C), ready exactly ack_q & cs & cs_q for reads and writes (D),
       # fx68k untouched (E), no ready without an ack inside the current select
       # (F), a fast hit's word equal to what READ would have loaded (G, behind
@@ -680,6 +679,16 @@ jobs:
         run: |
           set -euo pipefail
           bash rtl/sim/rdgate/run.sh
+
+      # The other half of that argument: the TG68K does not look at its data
+      # bus on a clock it takes no word. Two real kernels in lockstep on random
+      # programs, one fed zero and the other garbage on those clocks, equal on
+      # every output and every clock; as 68010, 68020 and 68030. The control
+      # feeds garbage on a taken word and must fail.
+      - name: TG68K ignores its data bus between words (tg68k_data_tb.vhd)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/tg68kdata/run.sh
 
       # drive_sounds registers the DDR3 read data (dd_q) before its 4:1 sample
       # select, because the HPS port's readdata straight into smp missed setup

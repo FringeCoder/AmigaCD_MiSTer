@@ -1083,12 +1083,10 @@ wire [15:0] ram_din;
 wire [15:0] ram_dout_raw  = zram_sel ? ram_dout2  : ram_dout1;
 wire        ram_ready_raw = zram_sel ? ram_ready2 : ram_ready1;
 // What the CPU sees of the read return: cpu_rdgate. While the TG68K runs, a
-// read is acked one clk_114 after the controller acks it and the data is zero
-// until then, so the read data registers reach the TG68K as a two-clock path
-// (AmigaCD.sdc). The cost: a read acked on the clk_114 edge just before a
+// read is acked one clk_114 after the controller acks it, so the read data
+// registers reach the TG68K as a two-clock path (AmigaCD.sdc). The cost: a read acked on the clk_114 edge just before a
 // clk_sys edge -- every cache hit, by the caches' own timing -- is taken one
 // clk_sys later. fx68k (cpucfg[1:0] == 0) sees everything unchanged.
-wire        cpu_tg68k = |cpucfg[1:0];
 wire [15:0] ram_dout;
 wire        ram_ready;
 wire [15:0] ram_dout_hi_cpu;
@@ -1131,7 +1129,6 @@ wire [15:0] ram_din_z  = (fast_last & fast_hdr) ? {ram_din[15:8], 8'hEC} : ram_d
 cpu_rdgate cpu_rdgate
 (
 	.clk        (clk_114),
-	.en         (cpu_tg68k),
 	.cs         (ram_cs),
 	.ready_in   (ram_ready_raw),
 	.ready_l_in (zram_sel & ram_ready2_l),

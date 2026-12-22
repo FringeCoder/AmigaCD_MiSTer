@@ -1,6 +1,6 @@
 // cpu_rdgate: the CPU takes a RAM read only when the data under it has been
-// stable for two clk_114 periods, and sees zero data otherwise. That is what
-// lets AmigaCD.sdc time cpu_dat_r / cpu_dat_hi into the TG68K as a two-clock
+// stable for two clk_114 periods. That, with the TG68K ignoring its data bus
+// on every other clock (rtl/sim/tg68kdata), is what lets AmigaCD.sdc time cpu_dat_r / cpu_dat_hi into the TG68K as a two-clock
 // path. The claim rests on a property of the caches -- read data changes only
 // on the edge ack rises, and ack falls with the select -- so this runs the
 // REAL controllers (sdram_ctrl and ddram_ctrl, with their cpu_cache_new) under
@@ -8,9 +8,10 @@
 //
 //   A. at every clk_114 edge where g (ack & ack delayed one clk_114) is high,
 //      the muxed raw read data, low and high word, equals what it was one
-//      clk_114 earlier -- so whatever the TG68K can see was launched at least
+//      clk_114 earlier -- so whatever the TG68K takes was launched at least
 //      two clk_114 edges back. This is the multicycle.
-//   B. wherever g is low (TG68K running), the data the CPU sees is zero.
+//   B. the data the CPU sees is the raw data, on every clock (row 67 took the
+//      gate that zeroed it out of the CPU's path).
 //   C. the word the CPU takes is the word that was there when ack rose.
 //   D. the ready the CPU sees, read or write, is ack one clk_114 late inside
 //      an unbroken select (cs & cs_q): registered terms only (row 30).
@@ -70,7 +71,7 @@ wire        raw_ready_l = zram_sel & ram_ready2_l;
 wire [15:0] cpu_dout, cpu_dout_hi;
 wire        cpu_ready, cpu_ready_l, cpu_ready_fx;
 cpu_rdgate dut (
-	.clk(clk_114), .en(en), .cs(ram_cs),
+	.clk(clk_114), .cs(ram_cs),
 	.ready_in(raw_ready), .ready_l_in(raw_ready_l), .dout_in(raw_dout), .dout_hi_in(ram_dout2_hi),
 	.ready(cpu_ready), .ready_l(cpu_ready_l), .ready_fx(cpu_ready_fx), .dout(cpu_dout), .dout_hi(cpu_dout_hi));
 
@@ -371,8 +372,8 @@ always @(posedge clk_114) if (reset_n && cyc_n > 4) begin
 		end
 		else begin
 			n_off = n_off + 1;
-			if (cpu_dout !== 16'd0 || cpu_dout_hi !== 16'd0) fail(fb, "B: data visible without g");
 		end
+		if (cpu_dout !== raw_dout || cpu_dout_hi !== ram_dout2_hi) fail(fb, "B: data not passed as it is");
 		// D: the ready the CPU sees, read or write, is ack one clk_114 late
 		// inside an unbroken select -- the registered v and nothing else.
 		if (raw_ready && !rr_p && cpu_state != 2'd3 && ram_sel) begin n_rise = n_rise + 1; word_at_ack = raw_dout; end

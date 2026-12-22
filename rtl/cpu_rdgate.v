@@ -1,5 +1,5 @@
-// The CPU's view of the RAM ports' read return, gated so that what the TG68K
-// can see of the read data is always at least two clk_114 periods old.
+// The CPU's view of the RAM ports' read return, timed so that what the TG68K
+// takes of the read data is always at least two clk_114 periods old.
 //
 // The read data registers (behind cpu_cache_new's cpu_dat_r and cpu_dat_hi, in both
 // sdram_ctrl and ddram_ctrl) are on clk_114 and the TG68K on clk_sys, a
@@ -34,8 +34,13 @@
 //     takes a read or completes a write one clk_114 after ack, which is a
 //     clk_sys later only when ack rose on the clk_114 edge just before a
 //     clk_sys edge;
-//   - the data the CPU sees is ANDed with v, so on the clock where it is
-//     younger than that the CPU's input is a constant zero.
+//   - the data passes as it is. Until row 67 it was ANDed with v, so that the
+//     CPU saw zero while it was younger than that. The gate, one LUT driving
+//     38, then stood in front of the TG68K's whole datapath in one clk_114
+//     period and was the worst path left. It bought nothing: the TG68K takes
+//     its data bus only on a step, it steps on a RAM read only with v, and
+//     what the bus holds on any other clock makes no difference to it, which
+//     rtl/sim/tg68kdata proves with two real kernels in lockstep.
 //
 // The data registers into the TG68K are then a true two-clk_114 path, which
 // AmigaCD.sdc says with a -start multicycle; what remains single-cycle starts
@@ -49,13 +54,10 @@
 // -> opcode, -1.274). en is static while the machine runs, so the fx68k gets
 // the raw ready on an output of its own, ready_fx, which cpu_wrapper wires to
 // its DTACK and nothing else: the 68000's timing does not move. When the TG68K
-// is not running nothing reads its ready. The data is ANDed with ~en | v, so
-// with the fx68k running it passes as it is; en comes from the CPU config,
-// whose paths are false (AmigaCD.sdc). Row 31.
+// is not running nothing reads its ready. Row 31.
 module cpu_rdgate
 (
 	input             clk,         // clk_114
-	input             en,          // the TG68K is the running CPU
 	input             cs,          // ram_cs, AmigaCD.sv's registered select
 
 	input             ready_in,    // ram1/ram2 ready, as muxed by zram_sel
@@ -81,12 +83,11 @@ end
 
 wire v   = ready_q   & cs & cs_q;
 wire v_l = ready_l_q & cs & cs_q;
-wire g   = ~en | v;
 
 assign ready    = v;
 assign ready_l  = v_l;
 assign ready_fx = ready_in;
-assign dout    = dout_in    & {16{g}};
-assign dout_hi = dout_hi_in & {16{g}};
+assign dout    = dout_in;
+assign dout_hi = dout_hi_in;
 
 endmodule
