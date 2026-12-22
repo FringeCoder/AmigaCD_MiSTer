@@ -98,7 +98,7 @@ wire [127:0] d_peek_data, r_peek_data;
 wire  d_peek_valid, r_peek_valid;
 wire  d_peek_busy, r_peek_busy;
 wire  d_peek_scan, r_peek_scan;
-wire  d_port_own;
+wire  d_port_own, d_port_own_1;   // _1: the copy for ram1's port
 reg [31:0] cpu_pc = 0;
 wire [127:0] d_pc_snapshot, r_pc_snapshot;
 wire [63:0] d_kick_pair, r_kick_pair;
@@ -175,7 +175,7 @@ ss_ctrl #(.SAVE_FRAMES(FR), .LOAD_FRAMES(FR), .SCAN_TIMEOUT(24'd300),
 	.peek_valid(d_peek_valid),
 	.peek_busy(d_peek_busy),
 	.peek_scan(d_peek_scan),
-	.port_own(d_port_own),
+	.port_own(d_port_own), .port_own_1(d_port_own_1),
 	.cpu_pc(cpu_pc),
 	.pc_snapshot(d_pc_snapshot),
 	.kick_pair(d_kick_pair),
@@ -320,7 +320,7 @@ always @(negedge clk) begin
 		if (mism < 10) $display("MISMATCH cyc %0d: an output differs from ss_ctrl_ref", cyc);
 		mism = mism + 1;
 	end
-	if (!phase_b && d_port_own !== (ref_i.freeze | r_peek_scan)) begin
+	if (!phase_b && (d_port_own !== (ref_i.freeze | r_peek_scan) || d_port_own_1 !== d_port_own)) begin
 		if (own_bad < 10) $display("PORT_OWN cyc %0d: port_own %b, freeze|peek_scan %b", cyc, d_port_own, ref_i.freeze | r_peek_scan);
 		own_bad = own_bad + 1;
 	end

@@ -356,6 +356,9 @@ jobs:
       # Falsified on 2026-10-16: the two compares swapped, the select dropped,
       # and a sum one bit too narrow (the original compare is 32 bits wide, so
       # it never wrapped) each fail it.
+      # Since 2026-12-22 owner, owner_is_read and beats_left are compared while
+      # busy only; idle they follow the masters. Falsified: a write burst's beat
+      # count one too high.
       - name: A2065 DDR3 arbiter matches its previous version (tb_a2065_arbiter_equiv.sv)
         run: |
           set -euo pipefail
@@ -723,6 +726,9 @@ jobs:
       # on every clock. Falsified on 2026-12-22: each of the changes off by one
       # or fed a wrong channel fails. A sys/ sync that drops the patch fails
       # here too, on purpose.
+      # 2026-12-22: the divider's parallel second step, the vertical start flag
+      # and the palette select (modes fb_pal, fb_swap). Falsified: either second
+      # step wrong, the flag a line late, the palette halves swapped.
       - name: Scaler retimings are clock-exact (tb_ascal_equiv.vhd)
         run: |
           set -euo pipefail
@@ -737,6 +743,9 @@ jobs:
       # line cache from the live port instead of dd_q, and a wrong word, each
       # fail it (the model drives garbage outside its ready cycle, which is what
       # makes the first two visible).
+      # 2026-12-22: disk changes are covered too (the bench skips the debounce).
+      # Falsified: the wrong drive side, and a muted change heard once the
+      # sound is back on.
       - name: drive_sounds matches its previous version a DDR3 clock later (tb_drive_sounds_equiv.sv)
         run: |
           set -euo pipefail

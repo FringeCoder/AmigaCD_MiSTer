@@ -384,6 +384,7 @@ module ss_ctrl
 	// instead of through a gate fed by freeze's ~145-load net; that path into
 	// sdram_ctrl's sd_addr was the design's worst family after the chipset one.
 	output reg                port_own,
+	(* dont_merge *) output reg port_own_1,   // the same, for ram1's port alone
 
 	// ---------------------------------------------------- restore post-mortem
 	//
@@ -2751,6 +2752,7 @@ always @(posedge clk) begin
 
 	peek_scan <= peek_scan_d;
 	port_own  <= freeze_n | peek_scan_d;
+	port_own_1 <= freeze_n | peek_scan_d;
 end
 
 endmodule

@@ -407,6 +407,13 @@ set sdram_launch [get_clocks {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter
 set_false_path -from {*fmv_ddr*|mline[*]}  -to {*fmv_bus*|c_wd[*]}
 set_false_path -from {*fmv_ddr*|mrdata[*]} -to {*fmv_bus*|rd_val[*]}
 
+# Scaler: which direction uses the adaptive filter. Set by the filter files the
+# user picks and still from then on; it only selects between coefficients and
+# reaches no state machine, so a change can colour a few pixels of one frame.
+# 145 loads across the scaler, -0.29 ns.
+set_false_path -from {*ascal*|o_v_poly_use_adaptive}
+set_false_path -from {*ascal*|o_h_poly_use_adaptive}
+
 # Read data comes back a cycle after the SDRAM launches it. sdram_ctrl captures
 # SDRAM_DQ into sdata_reg on the sysclk edges where sdram_state[0] is high
 # (sdram_ctrl.v:329), while SDRAM_CLK is the REGISTERED version of that same bit

@@ -454,7 +454,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_fb_pal_dr2 : unsigned(23 DOWNTO 0);
 	SIGNAL o_fb_pal_dr_x2 : unsigned(47 DOWNTO 0);
 	SIGNAL pal_idx: unsigned(7 DOWNTO 0);
-	SIGNAL pal_idx_lsb: std_logic;
+	SIGNAL pal_hi,pal_lo: std_logic; -- which half of the RAM word, both 0 when not 8bpp
 	SIGNAL pal1_mem : arr_uv48(0 TO 127);
 	SIGNAL pal2_mem : arr_uv24(0 TO 255);
 	ATTRIBUTE ramstyle of pal1_mem : signal is "no_rw_check";
@@ -462,6 +462,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_htotal,o_hsstart,o_hsend : uint12;
 	SIGNAL o_hmin,o_hmax,o_hdisp,o_v_hmin_adj : uint12;
 	SIGNAL o_hsize,o_vsize : uint12;
+	SIGNAL o_hsize3 : natural RANGE 0 TO 3*4095;
 	SIGNAL o_vtotal,o_vsstart,o_vsend : uint12;
 	SIGNAL o_vrr,o_isync,o_isync2 : std_logic;
 	SIGNAL o_vrr_sync,o_vrr_sync2 : boolean;
@@ -510,6 +511,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_ler0,o_ler1,o_ler2,o_ler3       : type_pix;
 	SIGNAL o_lex0,o_lex1,o_lex2,o_lex3       : std_logic;
 	SIGNAL o_wr : unsigned(3 DOWNTO 0);
+	SIGNAL o_vcpt_pre2_min : boolean; -- o_vcpt_pre2 = o_vmin, decided a step ahead
 	SIGNAL o_hcpt,o_vcpt,o_vcpt_pre,o_vcpt_pre2,o_vcpt_pre3,o_vcpt2 : uint12;
 	SIGNAL o_ihsize,o_ihsizem,o_ivsize : uint12;
 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
@@ -2106,7 +2108,7 @@ BEGIN
 						vcarry_v:=true;
 					END IF;
 
-					IF o_vcpt_pre2=o_vmin THEN
+					IF o_vcpt_pre2_min THEN
 						o_vacc     <=o_vacc_ini;
 						o_vacc_next<=o_vacc_ini + 2*o_ivsize;
 						o_vacpt <=x"001";
@@ -2333,10 +2335,13 @@ BEGIN
 					hpix_v:=(r=>o_hpixs.b,g=>o_hpixs.g,b=>o_hpixs.r);
 				END IF;
 				IF o_format(2 DOWNTO 0)="011" THEN
-					-- 8bpp indexed colour mode
-					hpix_v:=(r=>o_fb_pal_dr(23 DOWNTO 16),g=>o_fb_pal_dr(15 DOWNTO 8),
-									 b=>o_fb_pal_dr(7 DOWNTO 0));
+					hpix_v:=(OTHERS =>(OTHERS =>'0'));
 				END IF;
+				-- 8bpp indexed colour mode. o_fb_pal_dr is zero in every other, so
+				-- the palette RAM, late and unregistered, only has to be ORed in.
+				hpix_v:=(r=>hpix_v.r OR o_fb_pal_dr(23 DOWNTO 16),
+								 g=>hpix_v.g OR o_fb_pal_dr(15 DOWNTO 8),
+								 b=>hpix_v.b OR o_fb_pal_dr(7 DOWNTO 0));
 				IF o_newres_nz = '1' then
 					hpix_v := (others => (others => '0'));
 				END IF;
@@ -2510,7 +2515,8 @@ BEGIN
 		END PROCESS;
 
 		pal_idx <= shift_opack(o_acpt4,o_shift,o_dr,o_format)(0 TO 7);
-		pal_idx_lsb <= pal_idx(0) WHEN rising_edge(o_clk);
+		pal_hi <= pal_idx(0) AND to_std_logic(o_format(2 DOWNTO 0)="011") WHEN rising_edge(o_clk);
+		pal_lo <= NOT pal_idx(0) AND to_std_logic(o_format(2 DOWNTO 0)="011") WHEN rising_edge(o_clk);
 		o_fb_pal_dr_x2 <= pal1_mem(to_integer(pal_idx(7 DOWNTO 1))) WHEN rising_edge(o_clk);
 	END GENERATE GenPal1;
 
@@ -2526,11 +2532,14 @@ BEGIN
 		END PROCESS;
 
 		o_fb_pal_dr2 <= pal2_mem(to_integer(pal_idx(7 DOWNTO 0))) WHEN rising_edge(o_clk);
-		o_fb_pal_dr <= o_fb_pal_dr2 when pal_n = '1' else o_fb_pal_dr_x2(47 DOWNTO 24) WHEN pal_idx_lsb = '1' ELSE o_fb_pal_dr_x2(23 DOWNTO 0);
+		o_fb_pal_dr <= (o_fb_pal_dr2 AND (23 DOWNTO 0 => pal_hi OR pal_lo)) WHEN pal_n = '1' ELSE
+									 (o_fb_pal_dr_x2(47 DOWNTO 24) AND (23 DOWNTO 0 => pal_hi)) OR
+									 (o_fb_pal_dr_x2(23 DOWNTO 0) AND (23 DOWNTO 0 => pal_lo));
 	END GENERATE GenPal2;
 
 	GenPal1not2:IF PALETTE and not PALETTE2 GENERATE
-		o_fb_pal_dr <= o_fb_pal_dr_x2(47 DOWNTO 24) WHEN pal_idx_lsb = '1' ELSE o_fb_pal_dr_x2(23 DOWNTO 0);
+		o_fb_pal_dr <= (o_fb_pal_dr_x2(47 DOWNTO 24) AND (23 DOWNTO 0 => pal_hi)) OR
+									 (o_fb_pal_dr_x2(23 DOWNTO 0) AND (23 DOWNTO 0 => pal_lo));
 	END GENERATE GenPal1not2;
 
 	GenNoPal:IF NOT PALETTE GENERATE
@@ -2575,22 +2584,47 @@ BEGIN
 	HSCAL:PROCESS(o_clk) IS
 		VARIABLE div_v : unsigned(20 DOWNTO 0);
 		VARIABLE dir_v : unsigned(11 DOWNTO 0);
+
+		-- Two steps of the divider: subtract (or add back, below zero) h1,
+		-- (the first of all always subtracts, o_hacc can reach bit 20 by itself)
+		-- then h2, half of it. The second adder waited for the sign of the
+		-- first. Both its results are now worked out beside the first, from
+		-- div directly (h1+h2 = h3 = 3*h2 and h1-h2 = h2), and the sign picks.
+		PROCEDURE div_step(neg : IN std_logic; -- add back, not subtract: div's sign
+											 div : INOUT unsigned(20 DOWNTO 0);
+											 h1,h2,h3 : IN natural;
+											 q1 : OUT std_logic; q2 : OUT std_logic) IS
+			VARIABLE one_v,far_v,near_v : unsigned(20 DOWNTO 0);
+		BEGIN
+			IF neg='0' THEN
+				one_v :=div-to_unsigned(h1,21);
+				far_v :=div-to_unsigned(h3,21);
+				near_v:=div-to_unsigned(h2,21);
+			ELSE
+				one_v :=div+to_unsigned(h1,21);
+				far_v :=div+to_unsigned(h3,21);
+				near_v:=div+to_unsigned(h2,21);
+			END IF;
+			IF one_v(20)=neg THEN
+				div:=far_v;
+			ELSE
+				div:=near_v;
+			END IF;
+			q1:=NOT one_v(20);
+			q2:=NOT div(20);
+		END PROCEDURE;
 	BEGIN
 		IF rising_edge(o_clk) THEN
+			-- 3 * o_hsize, which only moves with the video mode
+			o_hsize3<=3*o_hsize;
+
 			-- Pipeline signals
 			-----------------------------------
 			-- Pipelined 8 bits non-restoring divider. Cycle 1
 			dir_v:=x"000";
 			div_v:=to_unsigned(o_hacc * 256,21);
 
-			div_v:=div_v-to_unsigned(o_hsize*256,21);
-			dir_v(11):=NOT div_v(20);
-			IF div_v(20)='0' THEN
-				div_v:=div_v-to_unsigned(o_hsize*128,21);
-			ELSE
-				div_v:=div_v+to_unsigned(o_hsize*128,21);
-			END IF;
-			dir_v(10):=NOT div_v(20);
+			div_step('0',div_v,o_hsize*256,o_hsize*128,o_hsize3*128,dir_v(11),dir_v(10));
 
 			o_div(0)<=div_v;
 			o_dir(0)<=dir_v;
@@ -2598,19 +2632,7 @@ BEGIN
 			-- Cycle 2
 			div_v:=o_div(0);
 			dir_v:=o_dir(0);
-			IF div_v(20)='0' THEN
-				div_v:=div_v-to_unsigned(o_hsize*64,21);
-			ELSE
-				div_v:=div_v+to_unsigned(o_hsize*64,21);
-			END IF;
-			dir_v( 9):=NOT div_v(20);
-
-			IF div_v(20)='0' THEN
-				div_v:=div_v-to_unsigned(o_hsize*32,21);
-			ELSE
-				div_v:=div_v+to_unsigned(o_hsize*32,21);
-			END IF;
-			dir_v( 8):=NOT div_v(20);
+			div_step(div_v(20),div_v,o_hsize*64,o_hsize*32,o_hsize3*32,dir_v(9),dir_v(8));
 
 			o_div(1)<=div_v;
 			o_dir(1)<=dir_v;
@@ -2619,19 +2641,7 @@ BEGIN
 			div_v:=o_div(1);
 			dir_v:=o_dir(1);
 			IF FRAC>4 THEN
-				IF div_v(20)='0' THEN
-					div_v:=div_v-to_unsigned(o_hsize*16,21);
-				ELSE
-					div_v:=div_v+to_unsigned(o_hsize*16,21);
-				END IF;
-				dir_v(7):=NOT div_v(20);
-
-				IF div_v(20)='0' THEN
-					div_v:=div_v-to_unsigned(o_hsize*8,21);
-				ELSE
-					div_v:=div_v+to_unsigned(o_hsize*8,21);
-				END IF;
-				dir_v(6):=NOT div_v(20);
+				div_step(div_v(20),div_v,o_hsize*16,o_hsize*8,o_hsize3*8,dir_v(7),dir_v(6));
 			END IF;
 			o_div(2)<=div_v;
 			o_dir(2)<=dir_v;
@@ -2814,6 +2824,7 @@ BEGIN
 	BEGIN
 		IF rising_edge(o_clk) THEN
 
+			o_vcpt_pre2_min<=(o_vcpt_pre2=o_vmin);
 			IF o_ce='1' THEN
 				-- Output pixels count
 				IF NOT o_hlast THEN
@@ -2837,6 +2848,7 @@ BEGIN
 					END IF;
 
 					o_vcpt_pre2<=o_vcpt_pre3;
+					o_vcpt_pre2_min<=(o_vcpt_pre3=o_vmin);
 					o_vcpt_pre<=o_vcpt_pre2;
 					o_vcpt<=o_vcpt_pre;
 				END IF;

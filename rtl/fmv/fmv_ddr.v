@@ -120,7 +120,8 @@ module fmv_ddr (
 	localparam S_IDLE = 4'd0, S_MRD = 4'd1, S_MRD_D = 4'd2, S_MWR = 4'd3,
 	           S_EV = 4'd4, S_EVP = 4'd5, S_QW = 4'd6, S_QW_D = 4'd7,
 	           S_QE = 4'd8, S_QE_D0 = 4'd9, S_QE_D1 = 4'd10, S_QP = 4'd11,
-	           S_FRQ = 4'd12, S_FRD = 4'd13, S_FRD_D = 4'd14;
+	           S_FRQ = 4'd12, S_FRD = 4'd13, S_FRD_D = 4'd14,
+	           S_EVN = 4'd15;
 	reg  [3:0] st = S_IDLE;
 	reg  [3:0] st_d = S_IDLE;
 
@@ -246,11 +247,19 @@ module fmv_ddr (
 		end
 
 		// ---- events ----
+		// The entry is taken in S_EV and WPTR is put up a clock later: three
+		// arbiters stand behind avl_waitrequest, and it must not also have to
+		// reach the clock enables of the address and the data (-0.28 ns).
 		S_EV: if (!avl_waitrequest) begin
+			avl_write <= 1'b0;
+			st        <= S_EVN;
+		end
+		S_EVN: begin
 			ev_rd          <= 1'b1;               // pop: the entry is written
 			n              <= n + 1'd1;
 			avl_address    <= EV_WPTR;
 			avl_writedata  <= {32'd0, n + 1'd1};  // WPTR after the entry
+			avl_write      <= 1'b1;
 			st             <= S_EVP;
 		end
 		S_EVP: if (!avl_waitrequest) begin

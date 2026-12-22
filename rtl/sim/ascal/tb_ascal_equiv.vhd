@@ -12,6 +12,7 @@ entity tb_ascal_equiv is
 	generic (MODE_G : natural := 12; HAD_G : natural := 0; VAD_G : natural := 0; CE_G : natural := 0; FB_G : natural := 0;
 	         VRR_G : natural := 0; OH_G : natural := 72; OV_G : natural := 50; SEED_G : positive := 1;
 	         SWB_G : natural := 0;                    -- 1: black frames after a resolution switch
+	         FMT_G : natural := 4;                    -- framebuffer format: 3 = 8 bpp palette, +16 = B and R swapped
 	         FRAMES_G : natural := 8);
 end entity;
 
@@ -23,6 +24,8 @@ architecture sim of tb_ascal_equiv is
 	signal i_hs, i_vs, i_de, o_ce, run, poly_wr, reset_na, avl_wait, avl_rdv, vrr : std_logic := '0';
 	signal go, done : boolean := false;
 	signal fb_ena, swb : std_logic;
+	signal pal_a : unsigned(6 downto 0) := (others => '0');
+	signal pal_dw : unsigned(47 downto 0) := (others => '0');
 	signal poly_dw : unsigned(9 downto 0) := (others => '0');
 	signal poly_a : unsigned(11 downto 0) := (others => '0');
 	signal avl_rd : std_logic_vector(127 downto 0) := (others => '0');
@@ -52,10 +55,21 @@ begin
 	vrr <= '1' when VRR_G /= 0 else '0';
 	swb <= '1' when SWB_G /= 0 else '0';
 	fb_ena <= '1' when FB_G /= 0 else '0';
+	-- the palette, both halves of a word different; poly_clk stops at go
+	process(poly_clk)
+		variable s1 : positive := 11; variable s2 : positive := 12; variable r : real;
+	begin
+		if rising_edge(poly_clk) then
+			pal_a <= pal_a + 1;
+			for b in 0 to 5 loop
+				uniform(s1, s2, r); pal_dw(8*b+7 downto 8*b) <= to_unsigned(integer(floor(r * 256.0)), 8);
+			end loop;
+		end if;
+	end process;
 	ua : entity work.ascal_ref
 		generic map (RAMBASE => x"20000000", RAMSIZE => x"00080000", PALETTE2 => false, FRAC => 8, N_DW => 128, N_AW => 28)
 		port map (i_r => i_r, i_g => i_g, i_b => i_b, i_hs => i_hs, i_vs => i_vs, i_fl => '0', i_de => i_de, i_ce => '1', i_clk => i_clk,
-			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, o_fb_format => "000100", o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, swblack => swb, mode => to_unsigned(MODE_G, 5),
+			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, pal1_clk => poly_clk, pal1_a => pal_a, pal1_dw => pal_dw, pal1_wr => '1', o_fb_format => to_unsigned(FMT_G, 6), o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, swblack => swb, mode => to_unsigned(MODE_G, 5),
 			htotal => HT, hsstart => OH_G + 20, hsend => OH_G + 30, hdisp => OH_G, hmin => 4, hmax => OH_G - 5,
 			vtotal => VT, vsstart => OV_G + 3, vsend => OV_G + 5, vdisp => OV_G, vmin => 2, vmax => OV_G - 3,
 			vrr => vrr, vrrmax => VT + 12, poly_clk => poly_clk, poly_dw => poly_dw, poly_a => poly_a, poly_wr => poly_wr,
@@ -64,7 +78,7 @@ begin
 	ub : entity work.ascal
 		generic map (RAMBASE => x"20000000", RAMSIZE => x"00080000", PALETTE2 => false, FRAC => 8, N_DW => 128, N_AW => 28)
 		port map (i_r => i_r, i_g => i_g, i_b => i_b, i_hs => i_hs, i_vs => i_vs, i_fl => '0', i_de => i_de, i_ce => '1', i_clk => i_clk,
-			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, o_fb_format => "000100", o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, swblack => swb, mode => to_unsigned(MODE_G, 5),
+			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, pal1_clk => poly_clk, pal1_a => pal_a, pal1_dw => pal_dw, pal1_wr => '1', o_fb_format => to_unsigned(FMT_G, 6), o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, swblack => swb, mode => to_unsigned(MODE_G, 5),
 			htotal => HT, hsstart => OH_G + 20, hsend => OH_G + 30, hdisp => OH_G, hmin => 4, hmax => OH_G - 5,
 			vtotal => VT, vsstart => OV_G + 3, vsend => OV_G + 5, vdisp => OV_G, vmin => 2, vmax => OV_G - 3,
 			vrr => vrr, vrrmax => VT + 12, poly_clk => poly_clk, poly_dw => poly_dw, poly_a => poly_a, poly_wr => poly_wr,
@@ -130,8 +144,9 @@ begin
 			avl_rdv <= '0'; uniform(s1, s2, r);
 			if a_avl_write = '1' and avl_wait = '0' then
 				if wn = 0 then wa := to_integer(unsigned(a_avl_address)); wn := to_integer(unsigned(a_avl_burstcount)); end if;
+				-- to_01: the capture side's RAM starts undefined
 				for i in 0 to 15 loop
-					if a_avl_byteenable(i) = '1' then m(idx(wa))(8*i+7 downto 8*i) := a_avl_writedata(8*i+7 downto 8*i); end if;
+					if a_avl_byteenable(i) = '1' then m(idx(wa))(8*i+7 downto 8*i) := std_logic_vector(to_01(unsigned(a_avl_writedata(8*i+7 downto 8*i)))); end if;
 				end loop;
 				wa := wa + 1; wn := wn - 1;
 			end if;
