@@ -58,6 +58,11 @@ on:
         type: boolean
         required: false
         default: false
+      keep_db:
+        description: 'Upload the fit database too, to run quartus_sta on it later (scripts/ci-sta-raw.tcl).'
+        type: boolean
+        required: false
+        default: false
   workflow_call:
     inputs:
       seeds:
@@ -153,6 +158,17 @@ jobs:
           # Every push fits; fourteen days covers anything still being looked
           # at, and keeps a public repository's storage from growing forever.
           retention-days: 14
+
+      # The placed and routed design itself. Same Quartus version, any machine:
+      # copy db/ beside the sources and quartus_sta answers without a refit.
+      - name: Upload the database
+        if: always() && inputs.keep_db
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-seed-${{ matrix.seed }}
+          path: db/
+          if-no-files-found: warn
+          retention-days: 7
 
   pick:
     needs: [plan, fit]
