@@ -252,6 +252,8 @@ set_false_path -from {*a2065_ddram*|bram_req_be[*]}    -to {*a2065_ddr3_mailbox*
 
 # clk_ddr -> clk_sys: the mailbox's held replies into their requesters' chains.
 set_false_path -from {*a2065_ddr3_mailbox*|cmd_clear}        -to {*a2065_regfile*|cmd_clear_s}
+# csr0_out..csr3_out: the regfile takes a value only when two samples agree.
+set_false_path -from {*a2065_ddr3_mailbox*|csr*_out[*]}     -to {*a2065_regfile*|csr_s1[*]}
 set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_valid}  -to {*a2065_ddram*|rv_sync0}
 set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_data[*]} -to {*a2065_ddram*|rd_sync0[*]}
 

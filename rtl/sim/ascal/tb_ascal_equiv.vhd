@@ -9,7 +9,7 @@ use ieee.numeric_std.all;
 use ieee.math_real.all;
 
 entity tb_ascal_equiv is
-	generic (MODE_G : natural := 12; HAD_G : natural := 0; VAD_G : natural := 0; CE_G : natural := 0;
+	generic (MODE_G : natural := 12; HAD_G : natural := 0; VAD_G : natural := 0; CE_G : natural := 0; FB_G : natural := 0;
 	         VRR_G : natural := 0; OH_G : natural := 72; OV_G : natural := 50; SEED_G : positive := 1;
 	         FRAMES_G : natural := 8);
 end entity;
@@ -21,10 +21,11 @@ architecture sim of tb_ascal_equiv is
 	signal i_r, i_g, i_b : unsigned(7 downto 0) := x"00";
 	signal i_hs, i_vs, i_de, o_ce, run, poly_wr, reset_na, avl_wait, avl_rdv, vrr : std_logic := '0';
 	signal go, done : boolean := false;
+	signal fb_ena : std_logic;
 	signal poly_dw : unsigned(9 downto 0) := (others => '0');
 	signal poly_a : unsigned(11 downto 0) := (others => '0');
 	signal avl_rd : std_logic_vector(127 downto 0) := (others => '0');
-	signal oclks, bad_o, bad_a, bad_i, de_n, lit, sat0, satf, mids, brd_n, frames : natural := 0;
+	signal oclks, bad_o, bad_a, bad_i, de_n, lit, sat0, satf, mids, brd_n, frames, bad_f, eq_n, gt_n : natural := 0;
 	signal a_i_hdmax, b_i_hdmax : natural range 0 to 4095;
 	signal a_i_vdmax, b_i_vdmax : natural range 0 to 4095;
 	signal a_o_r, b_o_r : unsigned(7 downto 0);
@@ -48,10 +49,11 @@ begin
 	avl_clk  <= not avl_clk after 5 ns when not done;
 	poly_clk <= not poly_clk after 2 ns when not done and not go;
 	vrr <= '1' when VRR_G /= 0 else '0';
+	fb_ena <= '1' when FB_G /= 0 else '0';
 	ua : entity work.ascal_ref
 		generic map (RAMBASE => x"20000000", RAMSIZE => x"00080000", PALETTE2 => false, FRAC => 8, N_DW => 128, N_AW => 28)
 		port map (i_r => i_r, i_g => i_g, i_b => i_b, i_hs => i_hs, i_vs => i_vs, i_fl => '0', i_de => i_de, i_ce => '1', i_clk => i_clk,
-			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", run => run, mode => to_unsigned(MODE_G, 5),
+			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, o_fb_format => "000100", o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, mode => to_unsigned(MODE_G, 5),
 			htotal => HT, hsstart => OH_G + 20, hsend => OH_G + 30, hdisp => OH_G, hmin => 4, hmax => OH_G - 5,
 			vtotal => VT, vsstart => OV_G + 3, vsend => OV_G + 5, vdisp => OV_G, vmin => 2, vmax => OV_G - 3,
 			vrr => vrr, vrrmax => VT + 12, poly_clk => poly_clk, poly_dw => poly_dw, poly_a => poly_a, poly_wr => poly_wr,
@@ -60,7 +62,7 @@ begin
 	ub : entity work.ascal
 		generic map (RAMBASE => x"20000000", RAMSIZE => x"00080000", PALETTE2 => false, FRAC => 8, N_DW => 128, N_AW => 28)
 		port map (i_r => i_r, i_g => i_g, i_b => i_b, i_hs => i_hs, i_vs => i_vs, i_fl => '0', i_de => i_de, i_ce => '1', i_clk => i_clk,
-			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", run => run, mode => to_unsigned(MODE_G, 5),
+			o_ce => o_ce, o_clk => o_clk, o_border => x"123456", o_fb_ena => fb_ena, o_fb_hsize => FB_G, o_fb_vsize => 40, o_fb_format => "000100", o_fb_base => x"20000000", o_fb_stride => to_unsigned(256, 14), run => run, mode => to_unsigned(MODE_G, 5),
 			htotal => HT, hsstart => OH_G + 20, hsend => OH_G + 30, hdisp => OH_G, hmin => 4, hmax => OH_G - 5,
 			vtotal => VT, vsstart => OV_G + 3, vsend => OV_G + 5, vdisp => OV_G, vmin => 2, vmax => OV_G - 3,
 			vrr => vrr, vrrmax => VT + 12, poly_clk => poly_clk, poly_dw => poly_dw, poly_a => poly_a, poly_wr => poly_wr,
@@ -143,6 +145,26 @@ begin
 		end if;
 	end process;
 
+	-- the last-line flags against the comparisons they replace, wherever the
+	-- picture is on screen: a tap that is wrong for one line can go unseen in
+	-- the pixels. (fb_wide is there for the horizontal accumulator and starves before the
+	-- last line, so it need not reach one.)
+	flags : block
+		alias acpt is << signal .tb_ascal_equiv.ub.o_vacpt : unsigned(11 downto 0) >>;
+		alias iv   is << signal .tb_ascal_equiv.ub.o_ivsize : natural range 0 to 4095 >>;
+		alias fgt  is << signal .tb_ascal_equiv.ub.o_vacpt_gt : boolean >>;
+		alias feq  is << signal .tb_ascal_equiv.ub.o_vacpt_eq : boolean >>;
+	begin
+	process(o_clk)
+	begin
+		if rising_edge(o_clk) and b_o_de = '1' and b_o_brd = '0' and frames >= 1 then
+			if fgt /= (to_integer(acpt) > iv) or feq /= (to_integer(acpt) = iv) then bad_f <= bad_f + 1; end if;
+			if fgt then gt_n <= gt_n + 1; end if;
+			if feq then eq_n <= eq_n + 1; end if;
+		end if;
+	end process;
+	end block;
+
 	process(i_clk) begin
 		if rising_edge(i_clk) and (a_i_hdmax /= b_i_hdmax or a_i_vdmax /= b_i_vdmax) then bad_i <= bad_i + 1; end if;
 	end process;
@@ -172,9 +194,10 @@ begin
 					done <= true;
 					report "clocks " & integer'image(oclks) & " pixels " & integer'image(de_n) & " black " & integer'image(sat0) & " full " & integer'image(satf)
 						& " between " & integer'image(mids) & " border " & integer'image(brd_n) & " mismatches: video " & integer'image(bad_o)
+						& " flags " & integer'image(bad_f) & " (gt " & integer'image(gt_n) & " eq " & integer'image(eq_n) & ")"
 						& " memory " & integer'image(bad_a) & " input " & integer'image(bad_i) severity note;
-					if bad_o + bad_a + bad_i > 0 then report "RUN: FAIL" severity note;
-					elsif mids < 500 or brd_n = 0 or (MODE_G mod 8 = 4 and (sat0 = 0 or satf = 0)) then report "RUN: FAIL (coverage)" severity note;
+					if bad_o + bad_a + bad_i + bad_f > 0 then report "RUN: FAIL" severity note;
+					elsif (FB_G < 1000 and (gt_n = 0 or eq_n = 0)) or mids < 500 or brd_n = 0 or (MODE_G mod 8 = 4 and (sat0 = 0 or satf = 0)) then report "RUN: FAIL (coverage)" severity note;
 					else report "RUN: PASS" severity note; end if;
 				end if;
 			end if;

@@ -50,11 +50,22 @@ module a2065_regfile (
     reg [6:0]  rap;
     reg [15:0] csr_shadow [0:3];
 
+    // The mailbox's CSR copies come from the memory clock. Taken straight into
+    // the shadow they missed hold on some fits (-0.4 ns), and a bit caught early
+    // is a CSR value nobody wrote. So the crossing is a false path now
+    // (AmigaCD.sdc), and the shadow takes a register only when two samples in a
+    // row agree: a sample torn by a change never equals the one after it, since
+    // the mailbox leaves a value alone for a whole DDR3 read at least. Two
+    // clocks later than before, still ahead of cmd_clear releasing the write
+    // that caused it.
+    reg [63:0] csr_s1, csr_s2;
     always @(posedge clk) begin
-        csr_shadow[0] <= csr0_in;
-        csr_shadow[1] <= csr1_in;
-        csr_shadow[2] <= csr2_in;
-        csr_shadow[3] <= csr3_in;
+        csr_s1 <= {csr3_in, csr2_in, csr1_in, csr0_in};
+        csr_s2 <= csr_s1;
+        if (csr_s1[15:0]  == csr_s2[15:0])  csr_shadow[0] <= csr_s2[15:0];
+        if (csr_s1[31:16] == csr_s2[31:16]) csr_shadow[1] <= csr_s2[31:16];
+        if (csr_s1[47:32] == csr_s2[47:32]) csr_shadow[2] <= csr_s2[47:32];
+        if (csr_s1[63:48] == csr_s2[63:48]) csr_shadow[3] <= csr_s2[63:48];
     end
 
     reg [15:0] chip_id_out;

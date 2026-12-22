@@ -33,6 +33,8 @@ nearest -gMODE_G=8 -gSEED_G=9
 bilinear -gMODE_G=9 -gSEED_G=10
 sharp -gMODE_G=10 -gSEED_G=11
 bicubic -gMODE_G=11 -gSEED_G=12
+fb -gMODE_G=9 -gFB_G=56 -gSEED_G=13
+fb_wide -gMODE_G=9 -gFB_G=2000 -gSEED_G=14
 E
 ok=1
 for l in "$W"/*.log; do

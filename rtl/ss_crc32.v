@@ -15,7 +15,8 @@ module ss_crc32
 	input             init,
 	input             wr,
 	input      [7:0]  byte_in,
-	output     [31:0] crc_out
+	output     [31:0] crc_out,
+	output     [31:0] crc_next   // what crc_out becomes if wr is up and init is not
 );
 
 reg [31:0] crc = 32'hFFFFFFFF;
@@ -33,13 +34,15 @@ endfunction
 integer b;
 reg [31:0] next;
 
+always @* begin
+	next = crc ^ {24'd0, byte_in};
+	for (b = 0; b < 8; b = b + 1) next = crc_bit(next);
+end
+assign crc_next = ~next;
+
 always @(posedge clk) begin
 	if (init) crc <= 32'hFFFFFFFF;
-	else if (wr) begin
-		next = crc ^ {24'd0, byte_in};
-		for (b = 0; b < 8; b = b + 1) next = crc_bit(next);
-		crc <= next;
-	end
+	else if (wr) crc <= next;
 end
 
 endmodule

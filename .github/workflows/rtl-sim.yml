@@ -616,6 +616,31 @@ jobs:
           vvp -n tb_ss_port_own | tee out_ss_port_own.log
           grep -q "RUN: PASS" out_ss_port_own.log
 
+      # Every gate a restore passes, on a real file with one thing changed each
+      # time, in lockstep with the frozen copy. ss_ctrl decides magic, version,
+      # core_words, length, CRC and Kickstart from flags registered beside the
+      # data, not from 32-bit compares in front of load_busy. Falsified on
+      # 2026-12-22: one byte or nibble flag ignored per gate, both length limits
+      # off by one, the Kickstart gate off, and the wrong CRC wanted during the
+      # ROM scan each fail it.
+      - name: Save-state load gates (tb_ss_load_gates.sv)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/check-icarus-warnings.sh -g2012 -o tb_ss_load_gates rtl/sim/ssown/tb_ss_load_gates.sv rtl/ss_ctrl.v rtl/ss_quiesce.v rtl/ss_serdes.v rtl/ss_dma.v rtl/ss_crc32.v rtl/sim/ssown/ss_ctrl_ref.v rtl/sim/ssown/ss_quiesce_ref.v
+          vvp -n tb_ss_load_gates | tee out_ss_load_gates.log
+          grep -q "RUN: PASS" out_ss_load_gates.log
+
+      # The A2065 mailbox's CSR copies cross into clk_sys as a false path; the
+      # regfile takes one only when two samples agree. Bits arrive up to 30 ns
+      # apart here. Falsified on 2026-12-22 by the previous single register.
+      - name: A2065 CSR crossing (tb_csr_cdc.v)
+        run: |
+          set -euo pipefail
+          cd rtl/A2065/sim
+          iverilog -g2012 -o tb_csr_cdc ../a2065_regfile.v tb_csr_cdc.v
+          vvp -n tb_csr_cdc | tee out_csr_cdc.log
+          grep -q "RUN: PASS" out_csr_cdc.log
+
       # CIA-B's port B pins (drive select, motor) now come straight off a
       # register loaded with their NEXT value: the port expression applied to
       # the next-state logic of DDRB, PRB and both timers, and amiga_clk's next
@@ -692,8 +717,9 @@ jobs:
 
       # sys/ascal.vhd carries local retimings (rtl/sim/ascal/ascal_local.patch):
       # the polyphase sum registered ahead of its saturation, the luma maximum
-      # in two steps, the sweep's end of line and frame decided a step ahead.
-      # The patched scaler against the upstream one, twelve modes, every output
+      # in two steps, the sweep's end of line and frame, the horizontal
+      # accumulator's difference and the last-line flags decided a step ahead.
+      # The patched scaler against the upstream one, fourteen modes, every output
       # on every clock. Falsified on 2026-12-22: each of the changes off by one
       # or fed a wrong channel fails. A sys/ sync that drops the patch fails
       # here too, on purpose.

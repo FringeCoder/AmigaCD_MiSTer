@@ -518,6 +518,9 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_hfrac : arr_frac(0 TO 9);
 	ATTRIBUTE ramstyle OF o_hfrac : SIGNAL IS "logic"; -- avoid blockram shift register
 
+	-- AmigaCD: o_hacc_next - 2*o_hsize, kept as a register beside it instead of
+	-- subtracted in front of the adder, and 2*(o_ihsize - o_hsize), its step.
+	SIGNAL o_hacc_dif,o_hacc_step : natural RANGE 0 TO 8*OHRESH-1;
 	SIGNAL o_hacc,o_hacc_ini,o_hacc_next,o_vacc,o_vacc_next,o_vacc_ini : natural RANGE 0 TO 4*OHRESH-1;
 	SIGNAL o_hsv,o_vsv,o_dev,o_pev,o_end : unsigned(0 TO 11);
 	-- AmigaCD: the sweep's end of line and end of frame, decided a step ahead,
@@ -559,6 +562,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_divstart : std_logic;
 	SIGNAL o_divrun : std_logic;
 	SIGNAL o_hacpt,o_vacpt : unsigned(11 DOWNTO 0);
+	SIGNAL o_vacpt_gt,o_vacpt_eq : boolean; -- AmigaCD: o_vacpt against o_ivsize
 	SIGNAL o_vacptl : unsigned(1 DOWNTO 0);
 	signal o_newres : integer range 0 to 3;
 
@@ -1025,8 +1029,9 @@ ARCHITECTURE rtl OF ascal IS
 	-- Sum, saturation and the route to the pixel register's clear were one
 	-- 6.7 ns period, the scaler's worst path; the sum is registered and
 	-- saturated behind the register instead. Same latency, same pixels. This,
-	-- the two-step poly_lum, o_hlast / o_vlast and o_pevh / o_pevv are the
-	-- local changes in this file; rtl/sim/ascal proves them clock-exact.
+	-- the two-step poly_lum, o_hlast / o_vlast, o_pevh / o_pevv, o_hacc_dif /
+	-- o_hacc_step and o_vacpt_gt / o_vacpt_eq are the local changes in this
+	-- file; rtl/sim/ascal proves them clock-exact.
 	TYPE type_poly_s IS RECORD
 		r,g,b : unsigned(18 DOWNTO 0);
 	END RECORD;
@@ -1875,6 +1880,7 @@ BEGIN
 		VARIABLE hpix_v : type_pix;
 		VARIABLE hcarry_v,vcarry_v : boolean;
 		VARIABLE dif_v : natural RANGE 0 TO 8*OHRESH-1;
+		VARIABLE hsum_v,hdif_v : natural RANGE 0 TO 8*OHRESH-1;
 		VARIABLE off_v : natural RANGE 0 TO 15;
 	BEGIN
 		IF o_reset_na='0' THEN
@@ -2063,6 +2069,7 @@ BEGIN
 
 			o_vacc_ini<=(o_vsize - o_ivsize + 8192) MOD 8192;
 			o_hacc_ini<=(o_hsize + o_ihsize + 8192) MOD 8192;
+			o_hacc_step<=(2*o_ihsize - 2*o_hsize + 8*OHRESH) MOD (8*OHRESH);
 
 			--Alternate phase
 			--o_vacc_ini<=o_ivsize;
@@ -2100,12 +2107,16 @@ BEGIN
 						o_vacc     <=o_vacc_ini;
 						o_vacc_next<=o_vacc_ini + 2*o_ivsize;
 						o_vacpt <=x"001";
+						o_vacpt_gt<=(1>o_ivsize);
+						o_vacpt_eq<=(1=o_ivsize);
 						o_vacptl<="01";
 						vcarry_v:=false;
 					END IF;
 
 					IF vcarry_v THEN
 						o_vacpt<=o_vacpt+1;
+						o_vacpt_gt<=(to_integer(o_vacpt+1)>o_ivsize);
+						o_vacpt_eq<=(to_integer(o_vacpt+1)=o_ivsize);
 					END IF;
 					IF vcarry_v AND o_prim THEN
 						o_vacptl<=o_vacptl+1;
@@ -2215,6 +2226,7 @@ BEGIN
 						o_ihsizem<=o_ihsize + o_off(0) - 2;
 						o_hacc     <=o_hacc_ini;
 						o_hacc_next<=o_hacc_ini + 2*o_ihsize;
+						o_hacc_dif <=(o_hacc_ini + o_hacc_step) MOD (8*OHRESH);
 						o_hacpt    <=x"000";
 						o_dcpt_clr <= '1';
 						o_dshi<=2;
@@ -2244,15 +2256,23 @@ BEGIN
 				WHEN sCOPY =>
 					-- dshi : Force shift first two or three pixels of each line
 					IF o_dshi=0 THEN
-						dif_v:=(o_hacc_next - 2*o_hsize + (8*OHRESH)) MOD (8*OHRESH);
-						IF dif_v>=4*OHRESH THEN
+						IF o_hacc_dif>=4*OHRESH THEN
 							o_hacc<=o_hacc_next;
-							o_hacc_next<=o_hacc_next + 2*o_ihsize;
+							hsum_v:=(o_hacc_next + 2*o_ihsize) MOD (8*OHRESH);
+							hdif_v:=(o_hacc_dif + 2*o_ihsize) MOD (8*OHRESH);
 							hcarry_v:=false;
 						ELSE
-							o_hacc<=dif_v;
-							o_hacc_next<=(dif_v + 2*o_ihsize + (4*OHRESH)) MOD (4*OHRESH);
+							o_hacc<=o_hacc_dif;
+							hsum_v:=(o_hacc_dif + 2*o_ihsize) MOD (8*OHRESH);
+							hdif_v:=(o_hacc_dif + o_hacc_step) MOD (8*OHRESH);
 							hcarry_v:=true;
+						END IF;
+						-- o_hacc_next drops the sum's top bit, so o_hacc_dif must too
+						o_hacc_next<=hsum_v MOD (4*OHRESH);
+						IF hsum_v>=4*OHRESH THEN
+							o_hacc_dif<=(hdif_v + 4*OHRESH) MOD (8*OHRESH);
+						ELSE
+							o_hacc_dif<=hdif_v;
 						END IF;
 						o_dcpt_inc <= '1';
 					ELSE
@@ -2928,13 +2948,13 @@ BEGIN
 				o_vpix_inner(1 TO 5)<=o_vpix_inner(0 TO 4);
 
 				-- CYCLE 8
-				IF to_integer(o_vacpt)>o_ivsize THEN
+				IF o_vacpt_gt THEN
 					IF fracnn_v = '0' THEN
 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_inner(5), o_vpix_inner(5), o_vpix_inner(5));
 					ELSE
 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_outer(1), o_vpix_outer(1), o_vpix_outer(1));
 					END IF;
-				ELSIF to_integer(o_vacpt)=o_ivsize THEN
+				ELSIF o_vacpt_eq THEN
 					IF fracnn_v = '0' THEN
 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_inner(5), o_vpix_outer(1), o_vpix_outer(1));
 					ELSE
