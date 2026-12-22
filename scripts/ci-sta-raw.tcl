@@ -11,10 +11,15 @@
 #
 # One line per group (register names with their digits folded):
 #   <setup|hold> <worst slack> <paths> <launch clock> <latch clock> <relation> <from> <to>
+# A third argument "still" keeps the false paths of settings and frozen
+# save-state vectors, which are the worst source of most endpoints and hide
+# the live path behind them.
 # "relation" is the time from launch to latch edge that the slack was taken at,
 # so relation - slack is what the path needs.
 set proj [lindex $quartus(args) 0]
 set out  [lindex $quartus(args) 1]
+set still {USERIO1\|(cpu|chipset|memory|ide)_config|USERIO1\|bootrom|CPU1\|halt|z[23]ram_|ss_serdes|shadow_ld_data|ss_dbg_meta|poly_use_adaptive}
+set keep_still [expr {[lindex $quartus(args) 2] eq "still"}]
 
 project_open $proj -revision $proj
 create_timing_netlist
@@ -26,19 +31,19 @@ regsub -all {\\\n} $body " " body
 set kept {}
 set dropped 0
 foreach line [split $body "\n"] {
-	if {[regexp {^\s*set_(false|multicycle)_path} $line] && ![string match "*SDRAM_CLK_out*" $line]} {
+	if {[regexp {^\s*set_(false|multicycle)_path} $line] && ![string match "*SDRAM_CLK_out*" $line] && !($keep_still && [regexp $still $line])} {
 		incr dropped
 	} else {
 		lappend kept $line
 	}
 }
-set f [open raw.sdc w]
+set f [open $out.sdc w]
 puts $f [join $kept "\n"]
 close $f
 puts "dropped $dropped exceptions"
 
 read_sdc sys/sys_top.sdc
-read_sdc raw.sdc
+read_sdc $out.sdc
 update_timing_netlist
 
 proc short {c} {
