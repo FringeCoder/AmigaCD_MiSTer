@@ -1,7 +1,7 @@
 // The CPU's view of the RAM ports' read return, gated so that what the TG68K
 // can see of the read data is always at least two clk_114 periods old.
 //
-// The read data registers (cpu_cache_new's cpu_dat_r and cpu_dat_hi, in both
+// The read data registers (behind cpu_cache_new's cpu_dat_r and cpu_dat_hi, in both
 // sdram_ctrl and ddram_ctrl) are on clk_114 and the TG68K on clk_sys, a
 // quarter of it. A word loaded on the clk_114 edge just before a clk_sys edge
 // had 8.8 ns to cross the mux, the CPU's input muxes and into its datapath,

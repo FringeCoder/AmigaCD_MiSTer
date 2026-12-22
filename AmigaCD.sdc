@@ -272,18 +272,31 @@ set_false_path -from {*a2065_ddr3_mailbox*|a2065_int2}       -to {*a2065_inst|in
 # (ram_cs) that has been up over both edges -- registered terms only, since
 # row 30 -- and ANDs the data with that same condition. So on any clk_sys edge
 # either the TG68K's input is a constant zero or the data was loaded at least
-# two clk_114 edges earlier (cpu_cache_new loads cpu_dat_r and cpu_dat_hi only
-# on the edge its ack rises, and ack falls with the select).
+# two clk_114 edges earlier (cpu_cache_new loads its read data registers only
+# on the edge its ack rises, and ack falls with the select). Those are cpu_dat_q
+# in ram1, and in ram2 the candidate words rq_* and the way select rd_sel /
+# rd_selh, whose mux sits behind them.
 # -start: the multiplier is in launch (clk_114) periods; the latch is clk_sys.
-# Only the TG68K: fx68k sees the ungated path and is timed as before. Proven
-# against the real controllers in rtl/sim/rdgate. These paths are families D
+# Proven against the real controllers in rtl/sim/rdgate. These paths are families D
 # and G: the worst after the 2026-10-17 sync (docs/seed-lottery.md, row 22),
 # and after the 2026-10-22 resync nearly the only ones left failing (row 28).
 # Row 29 gated with the live ack, and the cache's ack register became D and
 # G's worst launch; row 30 takes it out of every single-cycle path to the CPU.
-set rd_launch {emu|ram1|cpu_cache|cpu_dat_r[*] emu|ram2|cpu_cache|cpu_dat_r[*] emu|ram2|cpu_cache|cpu_dat_hi[*]}
+set rd_launch {emu|ram1|cpu_cache|cpu_dat_q[*] emu|ram2|cpu_cache|rq_*[*] emu|ram2|cpu_cache|rd_sel[*] emu|ram2|cpu_cache|rd_selh[*]}
 set_multicycle_path -start -setup 2 -from $rd_launch -to {emu|cpu_wrapper|cpu_inst_p|*}
 set_multicycle_path -start -hold  1 -from $rd_launch -to {emu|cpu_wrapper|cpu_inst_p|*}
+
+# The same registers into the fx68k's Irc and dbin, the only places it takes
+# its data bus. It sees the ungated data, but samples DTACK on enPhi2 and keeps
+# the word captured on the enPhi2 after the one that saw DTACK low, a CPU clock
+# (16 clk_114) later. What it captures on the enPhi2s before that, while the
+# cycle waits, can be the data as it changes, and is overwritten unread. Two
+# real fx68k in rtl/sim/fxdata prove it: garbage for the data's first two
+# clk_114 changes nothing. DTACK itself stays single-cycle, and so does the
+# proxy (proxy68k), whose fast read takes the word on the edge it sees ready.
+set fx_data {emu|cpu_wrapper|cpu_inst_o|excUnit|dataIo|Irc[*] emu|cpu_wrapper|cpu_inst_o|excUnit|dataIo|dbin[*]}
+set_multicycle_path -start -setup 2 -from $rd_launch -to $fx_data
+set_multicycle_path -start -hold  1 -from $rd_launch -to $fx_data
 
 # ss_ctrl's shadow readback needs no exception. It carried a multicycle from
 # shadow_rd_addr into ss_ctrl while ss_regshadow's set/clear select was

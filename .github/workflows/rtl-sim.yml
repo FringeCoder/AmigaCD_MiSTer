@@ -916,6 +916,22 @@ jobs:
           cd rtl/sim/cachereq
           ./run.sh
 
+      # Two retimings of the DDR3 path (docs/seed-lottery.md): a write that hits
+      # a stream buffer line drops it through a register (drop_r) applied at the
+      # start of the next clock, and ram2's cache muxes its read data behind the
+      # registers instead of in front. This runs ddram_ctrl and its cache in lock
+      # step with the frozen pair from before, every output and the buffers'
+      # state compared on every clock: a CPU walking through streamed lines with
+      # posted, long and shared accesses, bridge DMA into the same lines, the
+      # second port, save-state ownership, blitter barriers and a reset, against
+      # a DDR3 model with random latency and BUSY. It fails on a zero count of
+      # any case the retiming touches. Falsified 2026-12-22 with 14 mutations:
+      # ten fail here, the way-1 select in the cache bench above and the write
+      # queue compare in tb_wq_inbuf; the last two read a raw sc_v where a
+      # pending drop has already turned streaming off, and change nothing.
+      - name: DDR3 drop and read mux retiming (tb_ddram_equiv.sv)
+        run: ./rtl/sim/ddrequiv/run.sh
+
       # Who owns each DMA slot on a copper-busy line, in every bitplane fetch
       # mode, against Copperline's cycle trace of the same copper list. Added
       # after the Turrican 2 AGA report (copper finishing a split late): a copper

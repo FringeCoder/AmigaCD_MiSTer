@@ -60,6 +60,16 @@ jobs:
           path: rtl/sim/system/gen/tg68k.v
           key: tg68k-v-${{ hashFiles('rtl/tg68k/*.vhd', 'rtl/sim/system/build.sh') }}
 
+      # AmigaCD.sdc gives the fx68k's read data two clk_114. Two fx68k run the
+      # same random code, one of them fed garbage while the data is younger than
+      # that; their pins must never part. A third run, garbage for longer than
+      # a CPU clock, must fail. Here because the fx68k needs Verilator.
+      - name: fx68k read data age (tb_fx_data.sv)
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/verilator/bin:$PATH"
+          ./rtl/sim/fxdata/run.sh
+
       - name: Build and run the full-system tests
         run: |
           set -euo pipefail

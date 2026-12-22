@@ -649,16 +649,31 @@ reg        sb_kill;
 reg        sc_v, sc_wait, sc_kill;
 reg [28:3] sc_a;
 reg [63:0] sc_d;
-wire       sb_hit = sb_v && sb_on_cpu && ~ramshared;
-wire       sb_free = ~sb_v & ~sb_wait;
-wire       sc_free = ~sc_v & ~sc_wait;
+// A write that hits a buffered line drops both lines. The compare that says so
+// (every wq entry and the DMA address, 26 bits wide, against sb_a and sc_a)
+// used to go through the whole next-state of the buffers in the same clock:
+// wq_a / sb_a / sc_a -> sc_kill missed setup on 7 of 24 seeds. The verdict is
+// now registered (drop_r) and applied at the start of the next clock instead:
+// everything that reads the valid, kill and streaming bits reads the _e form,
+// which is what those registers held before. Nothing acts on a dropped line in
+// between. rtl/sim/ddrequiv proves the outputs identical on every clock.
+// Never read sb_v, sc_v, sb_kill, sc_kill or strm_on directly.
+reg        strm_on;
+reg        drop_r = 0;
+wire       sb_v_e    = sb_v & ~drop_r;
+wire       sc_v_e    = sc_v & ~drop_r;
+wire       sb_kill_e = drop_r ? sb_wait : sb_kill;
+wire       sc_kill_e = drop_r ? sc_wait : sc_kill;
+wire       strm_on_e = strm_on & ~drop_r;
+wire       sb_hit = sb_v_e && sb_on_cpu && ~ramshared;
+wire       sb_free = ~sb_v_e & ~sb_wait;
+wire       sc_free = ~sc_v_e & ~sc_wait;
 reg        sb_up;
 reg [28:3] sb_last;
 reg        dn_first;
 assign     kept_dat = sb_d;
-assign     kept_ok  = sb_v && (sb_a == cpuAddr[28:3]) && ~ramshared && ~wq_line && ~dma_write_req && ramsel &&
+assign     kept_ok  = sb_v_e && (sb_a == cpuAddr[28:3]) && ~ramshared && ~wq_line && ~dma_write_req && ramsel &&
                      (cpustate == 2);
-reg        strm_on;
 reg [28:3] nx_a;
 reg [28:3] nx_a1;
 (* keep *) wire [28:3] nx_a_nx;
@@ -710,7 +725,7 @@ always @(posedge sysclk) begin
 end
 
 function in_buf(input [28:3] a);
-	in_buf = ((sb_v | sb_wait) && (sb_a == a)) || ((sc_v | sc_wait) && (sc_a == a));
+	in_buf = ((sb_v_e | sb_wait) && (sb_a == a)) || ((sc_v_e | sc_wait) && (sc_a == a));
 endfunction
 
 // in_buf of every write-queue entry, so the drain below can pick its head's
@@ -726,8 +741,8 @@ wire [WQN-1:0] wq_inbuf;
 genvar qb;
 generate
 	for (qb = 0; qb < WQN; qb = qb + 1) begin : g_wq_inbuf
-		assign wq_inbuf[qb] = ((sb_v | sb_wait) && (sb_a == wq_a[qb][28:3])) ||
-		                      ((sc_v | sc_wait) && (sc_a == wq_a[qb][28:3]));
+		assign wq_inbuf[qb] = ((sb_v_e | sb_wait) && (sb_a == wq_a[qb][28:3])) ||
+		                      ((sc_v_e | sc_wait) && (sc_a == wq_a[qb][28:3]));
 	end
 endgenerate
 
@@ -754,7 +769,7 @@ wire ss_hold = ss_freeze | ss_port_own | ss_grant;
 wire       st0     = (state == 3'd0) & ~ss_hold;
 wire       dw_sel  = st0 & ~dma_write_ack & dma_write_req & ~wr_first;
 wire       dr_sel  = st0 & ~dw_sel & ~dma_read_ack & dma_read_req & ~dma_read_in_flight & ~wr_first;
-wire       next_sel = st0 & ~dw_sel & ~dr_sel & ~cache_req & strm_on & ~sc_wait & ~sc_v & ~m2_req;
+wire       next_sel = st0 & ~dw_sel & ~dr_sel & ~cache_req & strm_on_e & ~sc_wait & ~sc_v_e & ~m2_req;
 wire       rd_1st  = cache_req & ~wq_line_r;
 wire       rd_sel0 = st0 & ~dw_sel & ~dr_sel & rd_1st;
 wire       wq_sel  = st0 & ~dw_sel & ~dr_sel & ~rd_sel0 & ~next_sel & (wq_n != 0);
@@ -786,7 +801,7 @@ always @ (posedge sysclk) begin
 	reg [28:3] n0_a, n1_a;
 	reg [63:0] n0_d, n1_d;
 
-	e_take  = kept_take & sb_v;
+	e_take  = kept_take & sb_v_e;
 	e_miss  = 0;
 	e_reset = 0;
 	e_rs_w  = 0;
@@ -821,11 +836,13 @@ always @ (posedge sysclk) begin
 		sb_last       <= 0;
 		dn_first      <= 0;
 		strm_on       <= 0;
+		drop_r        <= 0;
 	end
 	else begin
+		if(drop_r) strm_on <= 0;	// first: anything below may restart the stream
 		if(kept_take) begin
 			sb_last <= sb_a;
-			if(sb_v) strm_on <= 1;
+			if(sb_v_e) strm_on <= 1;
 		end
 		case(state)
 			0: begin
@@ -947,8 +964,8 @@ always @ (posedge sysclk) begin
 		if(~dma_write_req) dma_write_ack <= 0;
 		if(~dma_read_req)  dma_read_ack  <= 0;
 
-		n0_v = sb_v; n0_w = sb_wait; n0_k = sb_kill; n0_a = sb_a; n0_d = sb_d;
-		n1_v = sc_v; n1_w = sc_wait; n1_k = sc_kill; n1_a = sc_a; n1_d = sc_d;
+		n0_v = sb_v_e; n0_w = sb_wait; n0_k = sb_kill_e; n0_a = sb_a; n0_d = sb_d;
+		n1_v = sc_v_e; n1_w = sc_wait; n1_k = sc_kill_e; n1_a = sc_a; n1_d = sc_d;
 		// The same ~ss_port_own as state 1: a stream-buffer read armed on the
 		// grant edge must not take ss's beat either.
 		if(ram_dout_ready && ~ss_port_own && ((state != 3'd1) || dn_first)) begin
@@ -977,11 +994,7 @@ always @ (posedge sysclk) begin
 		end
 		n0_a = e_miss ? e_rs_a : e_take ? (sc_free ? nx_a : sc_a) : (sb_free ? nx_a : sb_a);
 		n1_a = (e_take | sc_free) ? nx_a : sc_a;
-		if(e_drop) begin
-			n0_v = 0; n0_k = n0_w;
-			n1_v = 0; n1_k = n1_w;
-			strm_on <= 0;
-		end
+		drop_r <= e_drop;
 		sb_v <= n0_v; sb_wait <= n0_w; sb_kill <= n0_k; sb_a <= n0_a; sb_d <= n0_d;
 		sc_v <= n1_v; sc_wait <= n1_w; sc_kill <= n1_k; sc_a <= n1_a; sc_d <= n1_d;
 		if(e_issue) nx_a <= nx_a1;
