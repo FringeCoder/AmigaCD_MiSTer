@@ -280,8 +280,9 @@ always @ (posedge clk) begin
 		// samples it, and the edge is taken between that and its copy. Until
 		// 2026-12-23 cc_clr_d and cc_clr both looked at the raw bit: on an edge
 		// where only cc_clr_d saw it rise, the edge was used up and the clear
-		// never happened. Which of the two was late was up to the placement
-		// (e600e63 seeds 2 and 4; rtl/sim/cachereq/tb_cache_clear_skew.sv).
+		// never happened (rtl/sim/cachereq/tb_cache_clear_skew.sv). No fault on
+		// hardware is known to come from it: with the cache enable forced on
+		// (cacr_m), writes update cached lines and nothing goes stale.
 		// AmigaCD.sdc holds cc_clr_s to a single clock as well.
 		cc_clr_s <= cpu_cache_ctrl[3];
 		cc_clr_d <= cc_clr_s;

@@ -978,8 +978,7 @@ jobs:
       #
       # run.sh also runs tb_cache_clear_skew.sv: the CACR clear bit sampled
       # while it changes, late samples put in by hand. No clear may get lost;
-      # the frozen copy loses 91 of 400. Written after e600e63 seeds 2 and 4
-      # closed timing and failed on the board (2026-12-22).
+      # the frozen copy loses 91 of 400. No fault on hardware is known from it.
       - name: Cache read request and clear (tb_cache_req_equiv.sv, tb_cache_clear_skew.sv)
         run: |
           set -euo pipefail

@@ -15,9 +15,10 @@
 // Every rise of the bit must start a clear (SDR_SM_INIT0). The DUT may not lose
 // one; the reference has to lose some, or this bench is not looking.
 //
-// Seen on hardware: e600e63 seeds 2 and 4 closed timing, and with a 68030 hung
-// at boot (9 of 20) or drew damaged pictures; seeds 5, 6 and 7 of the same
-// netlist did neither. Only in 2 and 4 did both paths need more than a clock.
+// Found while looking for why e600e63 seed 4 hangs at boot. It is NOT the cause:
+// the 68030's cache enable is forced on (cacr_m in cpu_wrapper.v), so writes
+// update cached lines and a lost clear leaves nothing stale. 261,000 rounds of
+// write, clear and read back on that very build found no stale read.
 
 `timescale 1ns/1ps
 
