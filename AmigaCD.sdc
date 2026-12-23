@@ -339,6 +339,14 @@ set_multicycle_path -from {emu|cpu_wrapper|cycles|hold} -to {emu|ram*} -hold 0
 set_multicycle_path -from {emu|cpu_wrapper|inflight} -to {emu|ram*} -setup 1
 set_multicycle_path -from {emu|cpu_wrapper|inflight} -to {emu|ram*} -hold 0
 
+# The cache clear bit (CACR, TG68K's cclr) into the one register per cache that
+# samples it, cpu_cache_new's cc_clr_s: one clk_114 period, not the two of the
+# clk_sys -> clk_114 multicycle above. The register before it is enough to make
+# a late bit harmless as long as there is only one; the fitter may duplicate it,
+# and two copies agree only when their input has settled.
+set_multicycle_path -from {emu|cpu_wrapper|cpu_inst*} -to {emu|ram*|cpu_cache|cc_clr_s} -setup 1
+set_multicycle_path -from {emu|cpu_wrapper|cpu_inst*} -to {emu|ram*|cpu_cache|cc_clr_s} -hold 0
+
 #these constraints aren't really correct, but help fitting.
 #28MHz pixel clock might be affected when scandoubler fx is used.
 set_multicycle_path -to {*Hq2x*} -setup 2

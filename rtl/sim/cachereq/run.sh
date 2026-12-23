@@ -20,4 +20,9 @@ for lt in 0 1; do
 		grep -q "RUN: PASS" out_$lt$seed.log || fail=1
 	done
 done
+# The cache clear bit sampled while it changes: no clear may get lost, and the
+# frozen copy, which loses them, shows that the bench can see it.
+bash ../check-icarus-warnings.sh -g2012 -o sim_skew ../../cpu_cache_new.v cpu_cache_new_ref.v ../cache/dpram_sim.v tb_cache_clear_skew.sv
+vvp -n sim_skew | tee out_skew.log
+grep -q "RUN: PASS" out_skew.log || fail=1
 [ "$fail" = 0 ] && echo "RUN: PASS" || { echo "RUN: FAIL"; exit 1; }

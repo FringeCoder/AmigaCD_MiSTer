@@ -48,7 +48,7 @@ reg  [28:1] da = 0; reg dcs = 0, dwe = 0, dl = 0, du = 0; reg [15:0] dwd = 0;
 
 `define PORTS(P) \
 	.sysclk(clk), .reset_n(reset_n), .cache_rst(cache_rst), .cache_inhibit(cache_inhibit), \
-	.cpu_cache_ctrl(cctl), .dcache_sw_en(dsw), .DDRAM_CLK(), .DDRAM_BUSY(BUSY), \
+	.cpu_cache_ctrl(P``ctl), .dcache_sw_en(dsw), .DDRAM_CLK(), .DDRAM_BUSY(BUSY), \
 	.DDRAM_BURSTCNT(P``bc), .DDRAM_ADDR(P``a), .DDRAM_DOUT(DOUT), .DDRAM_DOUT_READY(DRDY), \
 	.DDRAM_RD(P``rd), .DDRAM_DIN(P``din), .DDRAM_BE(P``be), .DDRAM_WE(P``we), \
 	.mem2_address(m2a), .mem2_burstcount(m2bc), .mem2_read(m2rd), .mem2_readdata(P``m2q), \
@@ -72,6 +72,12 @@ reg  [28:1] da = 0; reg dcs = 0, dwe = 0, dl = 0, du = 0; reg [15:0] dwd = 0;
 	(P``dbgh & ((P``rd | P``we) ? {128{1'b1}} : {32'hFFFFFFFF, 16'h0000, 16'hE000, 64'hFFFFFFFFFFFFFFFF}))}
 `WIRES(d_)
 `WIRES(r_)
+// The clear bit goes through one more register in the DUT's cache (cc_clr_s,
+// 2026-12-23), so the reference gets it a clock later.
+wire [3:0] d_ctl = cctl;
+reg        clr_q = 0;
+wire [3:0] r_ctl = {clr_q, cctl[2:0]};
+always @(posedge clk) clr_q <= (!reset_n || !cache_rst) ? 1'b0 : cctl[3];
 ddram_ctrl     dut   (`PORTS(d_));
 ddram_ctrl_ref ref_i (`PORTS(r_));
 
