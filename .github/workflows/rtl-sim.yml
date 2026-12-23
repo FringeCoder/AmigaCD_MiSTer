@@ -619,6 +619,15 @@ jobs:
           vvp -n tb_ss_port_own | tee out_ss_port_own.log
           grep -q "RUN: PASS" out_ss_port_own.log
 
+      # quiesced follows freeze even when it missed the edge freeze was taken on.
+      # The frozen copy gets stuck in every such round.
+      - name: Save-state freeze seen a clock apart (tb_ss_quiesce_skew.sv)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/check-icarus-warnings.sh -g2012 -o tb_ss_quiesce_skew rtl/sim/ssown/tb_ss_quiesce_skew.sv rtl/ss_quiesce.v rtl/sim/ssown/ss_quiesce_ref.v
+          vvp -n tb_ss_quiesce_skew | tee out_qskew.log
+          grep -q "RUN: PASS" out_qskew.log
+
       # Every gate a restore passes, on a real file with one thing changed each
       # time, in lockstep with the frozen copy. ss_ctrl decides magic, version,
       # core_words, length, CRC and Kickstart from flags registered beside the
@@ -966,7 +975,12 @@ jobs:
       # zero buffer takes or zero buffer offers refused for a snoop. Falsified
       # on 2026-10-18: the FILL1 hold ignoring the ack, a way-1 D hit not
       # counted as a hit, and the buffer term ignoring snoop_act each fail it.
-      - name: Cache read request off the state decode (tb_cache_req_equiv.sv)
+      #
+      # run.sh also runs tb_cache_clear_skew.sv: the CACR clear bit sampled
+      # while it changes, late samples put in by hand. No clear may get lost;
+      # the frozen copy loses 91 of 400. Written after e600e63 seeds 2 and 4
+      # closed timing and failed on the board (2026-12-22).
+      - name: Cache read request and clear (tb_cache_req_equiv.sv, tb_cache_clear_skew.sv)
         run: |
           set -euo pipefail
           cd rtl/sim/cachereq

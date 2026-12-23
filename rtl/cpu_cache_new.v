@@ -141,6 +141,7 @@ reg         sdr_sm_ilru;
 reg         sdr_sm_dlru;
 
 // cpu cache control
+reg         cc_clr_s;
 reg         cc_clr_d;
 reg         cc_clr;
 wire        cpu_cache_enable;
@@ -270,11 +271,21 @@ localparam [3:0]
 
 always @ (posedge clk) begin
 	if (rst) begin
+		cc_clr_s <= 1'b0;
 		cc_clr_d <= 1'b0;
 		cc_clr   <= 1'b0;
 	end else begin
-		cc_clr_d <= cpu_cache_ctrl[3];
-		if ((cpu_cache_ctrl[3] && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
+		// The clear bit comes from the CPU's clock, through logic that need not
+		// have settled on the first clk edge after it changed. So one register
+		// samples it, and the edge is taken between that and its copy. Until
+		// 2026-12-23 cc_clr_d and cc_clr both looked at the raw bit: on an edge
+		// where only cc_clr_d saw it rise, the edge was used up and the clear
+		// never happened. Which of the two was late was up to the placement
+		// (e600e63 seeds 2 and 4; rtl/sim/cachereq/tb_cache_clear_skew.sv).
+		// AmigaCD.sdc holds cc_clr_s to a single clock as well.
+		cc_clr_s <= cpu_cache_ctrl[3];
+		cc_clr_d <= cc_clr_s;
+		if ((cc_clr_s && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
 		else if (sdr_sm_state == SDR_SM_INIT0) cc_clr <= 1'b0;
 	end
 end
