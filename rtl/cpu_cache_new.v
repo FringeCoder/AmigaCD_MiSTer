@@ -36,7 +36,7 @@ module cpu_cache_new
   input             cpu_ir,         // cpu instruction read
   input             cpu_dr,         // cpu data read
   input      [15:0] cpu_dat_w,      // cpu write data
-  output reg [15:0] cpu_dat_r,      // cpu read data
+  output     [15:0] cpu_dat_r,      // cpu read data
   output reg        cpu_ack,        // cpu acknowledge
 
   // writebuffer
@@ -58,7 +58,7 @@ module cpu_cache_new
   output reg        buf_take,
   input             cpu_long,
   input      [15:0] cpu_dat_w_lo,
-  output reg [15:0] cpu_dat_hi,
+  output     [15:0] cpu_dat_hi,
   output reg        cpu_ack_l,
   output reg        cache_init_done,
   output            cache_clear_pending
@@ -141,6 +141,7 @@ reg         sdr_sm_ilru;
 reg         sdr_sm_dlru;
 
 // cpu cache control
+reg         cc_clr_s;
 reg         cc_clr_d;
 reg         cc_clr;
 wire        cpu_cache_enable;
@@ -270,11 +271,22 @@ localparam [3:0]
 
 always @ (posedge clk) begin
 	if (rst) begin
+		cc_clr_s <= 1'b0;
 		cc_clr_d <= 1'b0;
 		cc_clr   <= 1'b0;
 	end else begin
-		cc_clr_d <= cpu_cache_ctrl[3];
-		if ((cpu_cache_ctrl[3] && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
+		// The clear bit comes from the CPU's clock, through logic that need not
+		// have settled on the first clk edge after it changed. So one register
+		// samples it, and the edge is taken between that and its copy. Until
+		// 2026-12-23 cc_clr_d and cc_clr both looked at the raw bit: on an edge
+		// where only cc_clr_d saw it rise, the edge was used up and the clear
+		// never happened (rtl/sim/cachereq/tb_cache_clear_skew.sv). No fault on
+		// hardware is known to come from it: with the cache enable forced on
+		// (cacr_m), writes update cached lines and nothing goes stale.
+		// AmigaCD.sdc holds cc_clr_s to a single clock as well.
+		cc_clr_s <= cpu_cache_ctrl[3];
+		cc_clr_d <= cc_clr_s;
+		if ((cc_clr_s && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
 		else if (sdr_sm_state == SDR_SM_INIT0) cc_clr <= 1'b0;
 	end
 end
@@ -312,6 +324,58 @@ wire [15:0] rd_dat    = rd_i0 ? idram0_cpu_dat_r :
 wire        wr_i2     = LINE_TAKE && cpu_long && ((itag0_match && itag0_valid) || (itag1_match && itag1_valid));
 wire [15:0] rd_dat_hi = rd_d0 ? ddram0_cpu_dat_r : rd_d1 ? ddram1_cpu_dat_r : buf_word;
 wire  [3:0] rd_tw_op  = rd_i0 ? TW_I0 : rd_i1 ? TW_I1 : rd_d0 ? TW_D0 : rd_d1 ? TW_D1 : dtag_lru ? TW_DF0 : TW_DF1;
+
+// The read data registers. rd_dat and rd_dat_hi above need the tag compare
+// (rd_*) to steer 32 bits of mux before the clock edge: tag RAM -> compare ->
+// way select -> data mux, the worst path of ram2 on most seeds of the
+// 2026-12-22 sweep (docs/seed-lottery.md).
+//
+// With LINE_TAKE (ram2) every candidate word is registered as the RAMs give
+// it, with no tag in its path, and only the 3-bit way select rd_sel waits for
+// the compare. The mux sits behind the registers. All of them load on the
+// edges cpu_dat_r used to (READ, and FILL1's ack, which only ever follows a
+// READ that hit nothing, so rd_sel already says "other"), so the output is the
+// same on every clock. rtl/sim/cachereq proves it.
+//
+// The mux is then on the way to the CPU, which has two clk_114 for this data:
+// AmigaCD.sdc names these registers, so keep the names in step with it. The
+// one consumer that takes it in one is proxy68k's fast read.
+//
+// Without LINE_TAKE (ram1) nothing changes: that cache does not miss timing.
+reg  [15:0] cpu_dat_q, cpu_dat_hi_q;
+reg  [15:0] rq_i0, rq_i1, rq_d0, rq_d1, rq_oth;    // cpu_dat_r's candidates
+reg  [15:0] rq_d0h, rq_d1h, rq_buf;                // cpu_dat_hi's
+(* preserve *) reg [2:0] rd_sel;                   // 0 i0, 1 i1, 2 d0, 3 d1, 4 other
+
+wire rd_ld_hit  = (cpu_sm_state == CPU_SM_READ);
+wire rd_ld_fill = (cpu_sm_state == CPU_SM_FILL1) && sdr_read_ack;
+
+always @ (posedge clk) begin
+  if (!rst) begin
+    if (rd_ld_hit) begin
+      rd_sel <= {!(rd_i0 | rd_i1 | rd_d0 | rd_d1), !rd_i0 & !rd_i1, !rd_i0 & (rd_i1 | !rd_d0)};
+      rq_i0  <= idram0_cpu_dat_r;
+      rq_i1  <= idram1_cpu_dat_r;
+      rq_d0  <= long_rd ? ddram0_cpu_dat_lo : ddram0_cpu_dat_r;
+      rq_d1  <= long_rd ? ddram1_cpu_dat_lo : ddram1_cpu_dat_r;
+      rq_oth <= long_rd ? buf_word_lo : buf_word;
+      rq_d0h <= ddram0_cpu_dat_r;
+      rq_d1h <= ddram1_cpu_dat_r;
+      rq_buf <= buf_word;
+    end
+    if (rd_ld_fill) rq_oth <= sdr_dat_r;
+  end
+end
+
+wire [15:0] rq_way = rd_sel[1] ? (rd_sel[0] ? rq_d1 : rq_d0) : (rd_sel[0] ? rq_i1 : rq_i0);
+// cpu_dat_hi ignores the I-cache ways (rd_dat_hi): on an I hit it still
+// follows the D ways, which the CPU never reads then. Kept exact with a select
+// of its own.
+(* preserve *) reg [1:0] rd_selh;                  // 0 d0, 1 d1, 2 buffer
+always @ (posedge clk) if (!rst && rd_ld_hit) rd_selh <= {!(rd_d0 | rd_d1), !rd_d0};
+
+assign cpu_dat_r  = LINE_TAKE ? (rd_sel[2]  ? rq_oth : rq_way)                            : cpu_dat_q;
+assign cpu_dat_hi = LINE_TAKE ? (rd_selh[1] ? rq_buf : rd_selh[0] ? rq_d1h : rq_d0h)      : cpu_dat_hi_q;
 
 // sdr_read_req is set in READ on a miss and held in FILL1 until the ack, and
 // is 0 everywhere else -- the same value the state machine below used to
@@ -430,8 +494,8 @@ always @ (posedge clk) begin
         tw_i   <= itram_cpu_dat_r;
         tw_d   <= dtram_cpu_dat_r;
         tw_tag <= cpu_adr_tag;
-        cpu_dat_r  <= rd_dat;
-        cpu_dat_hi <= rd_dat_hi;
+        cpu_dat_q    <= rd_dat;
+        cpu_dat_hi_q <= rd_dat_hi;
         tw_op      <= rd_tw_op;
         // on hit update LRU flag in tag memory
         if (!cpu_cs) begin
@@ -483,7 +547,7 @@ always @ (posedge clk) begin
         cpu_sm_adr <= cpu_adr[10:1]; 
         if (sdr_read_ack) begin
           // read data to cpu
-          cpu_dat_r <= sdr_dat_r;
+          cpu_dat_q <= sdr_dat_r;
           cpu_ack <= 1'b1;
           if (cache_inhibit || (!cpu_ir && !cc_den)) begin
             // don't update cache if caching is inhibited; also bypass

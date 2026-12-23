@@ -198,17 +198,19 @@ always @ (posedge sysclk) begin
 		write_state <= 0;
 	end else begin
 		case(write_state)
-			default:
-				if(~write_ena && ramsel && cpustate == 3) begin
-					writeAddr <= cpuAddr;
-					writeDat  <= cpuWR;
-					write_dqm <= {cpuU, cpuL};
-					if(cache_wr_ack) begin
-						write_req   <= 1;
-						write_ena   <= 1;
-						write_state <= 1;
-					end
+			default: begin
+				// Read only while write_req is up, which starts here and ends in
+				// state 1: they follow the port while the buffer is empty, so
+				// ramsel (late, the CPU's address decode) is not their enable.
+				writeAddr <= cpuAddr;
+				writeDat  <= cpuWR;
+				write_dqm <= {cpuU, cpuL};
+				if(~write_ena && ramsel && cpustate == 3 && cache_wr_ack) begin
+					write_req   <= 1;
+					write_ena   <= 1;
+					write_state <= 1;
 				end
+			end
 
 			1: if(write_ack) begin
 					write_req   <= 0;

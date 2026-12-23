@@ -1,8 +1,10 @@
 // tb_cache_req_equiv.sv
 //
 // cpu_cache_new against a frozen copy of itself (cpu_cache_new_ref.v), clock
-// for clock. sdr_read_req moved out of the cpu-side state machine into an
-// expression of its own; every output must stay identical on every clock.
+// for clock. Every output must stay identical on every clock. First written
+// when sdr_read_req moved out of the cpu-side state machine; the frozen copy is
+// now the module as it was before ram2's read data mux moved behind its
+// registers (rd_sel, rq_*).
 //
 // Both caches see the same random stimulus: CPU reads, instruction fetches
 // and writes, long reads, cache enable and D-cache toggles, inhibit, cache
@@ -74,8 +76,13 @@ cpu_cache_new #(.LINE_TAKE(LT)) dut (
 	.buf_ok(buf_ok), .buf_dat(buf_dat), .buf_take(d_take),
 	.cpu_long(cpu_long), .cpu_dat_w_lo(cpu_dat_w_lo), .cpu_dat_hi(d_dat_hi), .cpu_ack_l(d_ackl));
 
+// The clear bit goes through one more register in the DUT (cc_clr_s, 2026-12-23),
+// so the reference gets it a clock later.
+reg clr_q = 0;
+always @(posedge clk) clr_q <= rst ? 1'b0 : cpu_cache_ctrl[3];
+
 cpu_cache_new_ref #(.LINE_TAKE(LT)) ref_i (
-	.clk(clk), .rst(rst), .cpu_cache_ctrl(cpu_cache_ctrl), .dcache_sw_en(dcache_sw_en),
+	.clk(clk), .rst(rst), .cpu_cache_ctrl({clr_q, cpu_cache_ctrl[2:0]}), .ext_clear(1'b0), .dcache_sw_en(dcache_sw_en),
 	.cache_inhibit(cache_inhibit), .cpu_cs(cpu_cs), .cpu_adr(cpu_adr), .cpu_bs(cpu_bs),
 	.cpu_we(cpu_we), .cpu_ir(cpu_ir), .cpu_dr(cpu_dr), .cpu_dat_w(cpu_dat_w),
 	.cpu_dat_r(r_dat_r), .cpu_ack(r_ack), .wb_en(r_wb), .cpu_idle(r_idle),

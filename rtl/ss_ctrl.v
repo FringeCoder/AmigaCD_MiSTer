@@ -384,6 +384,7 @@ module ss_ctrl
 	// instead of through a gate fed by freeze's ~145-load net; that path into
 	// sdram_ctrl's sd_addr was the design's worst family after the chipset one.
 	output reg                port_own,
+	(* dont_merge *) output reg port_own_1,   // the same, for ram1's port alone
 
 	// ---------------------------------------------------- restore post-mortem
 	//
@@ -965,6 +966,11 @@ reg [15:0] peek_low;
 reg        peek_low_held;
 // Watchdog on one SDRAM word of the scan. See SCAN_TIMEOUT.
 reg [23:0] scan_wd;
+// scan_wd's two limits, decided as it is counted: scan_at is scan_wd ==
+// SCAN_TIMEOUT, scan_over is scan_wd == SCAN_TIMEOUT + 1. Comparing the 24 bits
+// in the state machine put them in front of load_busy (L, seed lottery row 69).
+reg        scan_at;
+reg        scan_over;
 
 // ---------------------------------------------------------------- crc
 
@@ -972,8 +978,9 @@ reg        crc_init;
 reg        crc_wr;
 reg  [7:0] crc_byte;
 wire [31:0] crc_value;
+wire [31:0] crc_next;
 
-ss_crc32 crc (.clk(clk), .init(crc_init), .wr(crc_wr), .byte_in(crc_byte), .crc_out(crc_value));
+ss_crc32 crc (.clk(clk), .init(crc_init), .wr(crc_wr), .byte_in(crc_byte), .crc_out(crc_value), .crc_next(crc_next));
 
 // A 32-bit payload word is fed to the CRC as four bytes, least significant
 // first, so the result matches crc32_compute() over the little-endian
@@ -1024,6 +1031,19 @@ wire word_busy = crc_busy || pending_valid || ddr_write;
 
 reg [5:0]  state;
 always @(posedge clk) if (state == S_IDLE) fast_ena_q <= fast_ena;   // see core_words
+// crc_value against the value a load wants, a nibble at a time and registered
+// with crc_value itself, so the gates see eight flops, not 64 bits of compare in
+// front of load_busy and fail_idx (L, seed lottery row 70). During a Kickstart
+// scan the value wanted is the file's fingerprint, else the payload CRC; both
+// are captured long before the first byte that is compared with them. Right
+// whenever a byte has been fed since crc_init, as every use here has.
+reg  [7:0] crc_ne;
+wire [31:0] crc_want = rom_scan ? file_kick_crc : want_crc;
+integer cn;
+always @(posedge clk) if (crc_wr)
+	for (cn = 0; cn < 8; cn = cn + 1) crc_ne[cn] <= (crc_next[4*cn +: 4] != crc_want[4*cn +: 4]);
+reg        kick_ne;       // kick_crc != file_kick_crc, on a load
+always @(posedge clk) hdr_len_bad <= (hdr_length < MIN_LENGTH) || (hdr_length > MAX_LENGTH);
 reg [23:0] word_idx;      // 32-bit word index within the window
 reg [31:0] pending_word;
 reg        pending_valid;
@@ -1032,14 +1052,37 @@ reg [31:0] saved_crc;
 // ---------------------------------------------------------------- reader
 
 reg        load_req_d;
+// load_busy falls one clock behind the end of a load. It drives the CPU park,
+// the DDR3 port and the reset logic, so it sits far from this machine, and every
+// gate of a restore used to reach its enable in one clock: it was the endpoint
+// of nearly every path that failed here (L, seed lottery row 71). The decision
+// lands in load_fall instead. A request that rises on that one clock is seen on
+// the next: load_req_d waits with it.
+reg        load_fall;
 reg [23:0] rd_idx;        // 32-bit word index being read
 reg [63:0] rd_data;       // the 64-bit DDR3 word that contains it
+// The header's constant words, compared byte by byte as rd_data is loaded.
+reg  [3:0] rd_ne_magic;   // rd_data[31:0]  against SS_MAGIC
+reg  [3:0] rd_ne_ver;     // rd_data[63:32] against SS_VERSION
+reg  [3:0] rd_ne_core;    // rd_data[31:0]  against CORE_WORDS_32
+wire [31:0] ss_magic_w = SS_MAGIC;
+wire [31:0] ss_ver_w   = SS_VERSION;
+integer rn;
 reg [5:0]  rd_ret;        // state to resume in once rd_data is valid
 reg [31:0] hdr_length;
+reg        hdr_len_bad;   // hdr_length out of range; two header reads old when used
 reg [31:0] want_crc;
 reg [23:0] pay_idx;       // payload word index, 0 .. CORE_WORDS
+// pay_idx == CORE_WORDS_24 for the CRC walk, decided as pay_idx is counted.
+// pay_last is a clock behind pay_idx, and S_L_PAY_FEED, the only place that
+// reads it, comes at least two clocks after pay_idx last moved.
+reg        pay_last;
+reg        pay_end;
+localparam [23:0] CORE_LAST_SLOW = CORE_BASE_W[23:0] - 24'd1;
+localparam [23:0] CORE_LAST_FAST = CORE_BASE_W[23:0] + FAST_WORDS - 24'd1;
+always @(posedge clk) pay_last <= (pay_idx == (fast_ena_q ? CORE_LAST_FAST : CORE_LAST_SLOW));
 
-wire load_req_rise = load_req && !load_req_d;
+wire load_req_rise = load_req && !load_req_d && !load_fall;
 
 // The payload starts at window word 8, which is even, so each 64-bit read
 // carries two consecutive payload words and bit 0 of the payload index picks
@@ -1163,7 +1206,7 @@ task load_reject;
 begin
 	load_fail_code <= code;
 	load_fail      <= 1'b1;
-	load_busy      <= 1'b0;
+	load_fall      <= 1'b1;   // load_busy, one clock on
 	ddr_read       <= 1'b0;
 	fail_idx       <= {kick_pairs[15:0], scan_acks};
 	cache_flush    <= 1'b0;
@@ -1268,6 +1311,7 @@ always @(posedge clk) begin
 		load_fail        <= 1'b0;
 		load_fail_code   <= 4'd0;
 		load_req_d       <= 1'b0;
+		load_fall        <= 1'b0;
 		ddr_read         <= 1'b0;
 		ddr_write        <= 1'b0;
 		ddr_byteenable   <= 8'h00;
@@ -1308,6 +1352,8 @@ always @(posedge clk) begin
 		clut_wr_data     <= 32'd0;
 		kick_pairs       <= 24'd0;
 		scan_wd          <= 24'd0;
+		scan_at <= 1'b0;
+		scan_over <= 1'b0;
 		// Nothing matches until a read has actually happened. Every restore
 		// issues its header reads long before the first pay_held test, so this
 		// only has to be a value the first comparison cannot accidentally hit.
@@ -1335,7 +1381,9 @@ always @(posedge clk) begin
 		ser_word_in_valid <= 1'b0;
 		dma_start         <= 1'b0;
 		crc_init          <= 1'b0;
-		load_req_d        <= load_req;
+		if (!load_fall) load_req_d <= load_req;
+		load_fall         <= 1'b0;
+		if (load_fall) load_busy <= 1'b0;
 
 		// CRC byte feeder. It lives in this block, rather than one of its
 		// own, because queue_word() below also drives crc_shift and
@@ -1461,6 +1509,8 @@ always @(posedge clk) begin
 				peek_timeout  <= 1'b0;
 				peek_ack_cnt  <= 8'd0;
 				scan_wd       <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				peek_cur      <= peek_addr;
 				peek_words    <= 4'd0;
 				peek_low_held <= 1'b0;
@@ -1488,6 +1538,8 @@ always @(posedge clk) begin
 			if (quiesced) begin
 				peek_scan_d  = 1'b1;   // borrow the SDRAM CPU port
 				scan_wd   <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				state     <= S_PEEK_ISSUE;
 			end
 			else if (timeout) begin
@@ -1502,6 +1554,8 @@ always @(posedge clk) begin
 			dma_base      <= peek_cur;
 			peek_low_held <= 1'b0;
 			scan_wd       <= 24'd0;
+			scan_at <= 1'b0;
+			scan_over <= 1'b0;
 			state         <= S_PEEK_WAIT;
 		end
 
@@ -1520,9 +1574,11 @@ always @(posedge clk) begin
 			// nothing has been written, so giving up is a clean rollback. A
 			// peek that finds no port simply reports nothing.
 			scan_wd <= scan_wd + 24'd1;
+			scan_at   <= (scan_wd == SCAN_TIMEOUT - 24'd1);
+			scan_over <= (scan_wd == SCAN_TIMEOUT);
 			if (sd_ready && peek_ack_cnt != 8'hFF) peek_ack_cnt <= peek_ack_cnt + 8'd1;
 
-			if (scan_wd > SCAN_TIMEOUT) begin
+			if (scan_over) begin
 				peek_scan_d   = 1'b0;
 				peek_busy    <= 1'b0;
 				peek_timeout <= 1'b1;
@@ -1530,6 +1586,8 @@ always @(posedge clk) begin
 			end
 			else if (dma_word_valid) begin
 				scan_wd <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				if (!peek_low_held) begin
 					peek_low      <= dma_word_out;
 					peek_low_held <= 1'b1;
@@ -1589,6 +1647,8 @@ always @(posedge clk) begin
 			dma_base      <= kick_addr;
 			kick_low_held <= 1'b0;
 			scan_wd       <= 24'd0;
+			scan_at <= 1'b0;
+			scan_over <= 1'b0;
 			state         <= S_KICK_WAIT;
 		end
 
@@ -1612,6 +1672,8 @@ always @(posedge clk) begin
 
 			if (dma_word_valid) begin
 				scan_wd <= 24'd0;
+				scan_at <= 1'b0;
+				scan_over <= 1'b0;
 				if (!kick_low_held) begin
 					kick_low      <= dma_word_out;
 					kick_low_held <= 1'b1;
@@ -1624,7 +1686,7 @@ always @(posedge clk) begin
 					state         <= S_KICK_DRAIN;
 				end
 			end
-			else if (scan_wd == SCAN_TIMEOUT) begin
+			else if (scan_at) begin
 				rom_scan <= 1'b0;
 				// Restore: refuse. Nothing was written, but the machine is
 				// frozen by now, so load_reject drops restore_busy and lets
@@ -1633,7 +1695,10 @@ always @(posedge clk) begin
 				if (kick_ret == S_L_KICK_CHK) load_reject(FAIL_QUIESCE);
 				else                          state <= S_FAIL;
 			end
-			else scan_wd <= scan_wd + 24'd1;
+			else begin
+				scan_wd <= scan_wd + 24'd1;
+				scan_at <= (scan_wd == SCAN_TIMEOUT - 24'd1);
+			end
 		end
 
 		// Second word of the pair, own transfer -- see S_CHIP_ISSUE2. This is
@@ -1654,6 +1719,7 @@ always @(posedge clk) begin
 					// folded into crc_out on the edge that clears crc_wr, and
 					// crc_busy includes crc_wr.
 					kick_crc <= crc_value;
+					kick_ne  <= |crc_ne;
 					crc_init <= 1'b1;      // re-arm for whatever the caller does next
 					rom_scan <= 1'b0;
 					state    <= kick_ret;
@@ -2194,14 +2260,19 @@ always @(posedge clk) begin
 		S_L_RD_DATA: begin
 			if (ddr_readdatavalid_q) begin
 				rd_data <= ddr_readdata_q;
+				for (rn = 0; rn < 4; rn = rn + 1) begin
+					rd_ne_magic[rn] <= (ddr_readdata_q[8*rn +: 8]      != ss_magic_w[8*rn +: 8]);
+					rd_ne_ver[rn]   <= (ddr_readdata_q[32 + 8*rn +: 8] != ss_ver_w[8*rn +: 8]);
+					rd_ne_core[rn]  <= (ddr_readdata_q[8*rn +: 8]      != CORE_WORDS_32[8*rn +: 8]);
+				end
 				rd_pair <= {1'b0, rd_idx[23:1]};
 				state   <= rd_ret;
 			end
 		end
 
 		S_L_MAGIC: begin
-			if (rd_data[31:0] != SS_MAGIC) load_reject(FAIL_MAGIC);
-			else if (rd_data[63:32] != SS_VERSION) load_reject(FAIL_VERSION);
+			if (|rd_ne_magic) load_reject(FAIL_MAGIC);
+			else if (|rd_ne_ver) load_reject(FAIL_VERSION);
 			else begin
 				// Word 0 holds the counter, word 1 the length.
 				rd_idx <= 24'd0;
@@ -2224,8 +2295,8 @@ always @(posedge clk) begin
 		// otherwise produce -- the user can act on "wrong core", not on
 		// "corrupt".
 		S_L_LEN_CHK: begin
-			if ((hdr_length < MIN_LENGTH) || (hdr_length > MAX_LENGTH) ||
-			    (rd_data[31:0] != CORE_WORDS_32))
+			if (hdr_len_bad ||
+			    |rd_ne_core)
 				load_reject(FAIL_LENGTH);
 			else begin
 				// Word 6 holds core_crc32, word 7 host_crc32.
@@ -2239,6 +2310,7 @@ always @(posedge clk) begin
 			want_crc <= rd_data[31:0];
 			crc_init <= 1'b1;
 			pay_idx  <= 24'd0;
+			pay_end  <= 1'b0;
 			state    <= S_L_PAY_FETCH;
 		end
 
@@ -2246,14 +2318,14 @@ always @(posedge clk) begin
 		// carries two consecutive payload words: fetch on the even index,
 		// reuse the held rd_data on the odd one.
 		S_L_PAY_FETCH: begin
-			if (pay_idx == CORE_WORDS_24) begin
+			if (pay_end) begin
 				// Wait for the feeder to drain before reading crc_value.
 				// The last word's final byte is still being presented to
 				// ss_crc32 while crc_wr is up, and is only folded into
 				// crc_out on the edge that clears it -- see word_busy above
 				// for the save-side bug this exact off-by-one cycle caused.
 				if (!crc_busy) begin
-					if (crc_value == want_crc) begin
+					if (~|crc_ne) begin
 						// The file is intact. One gate left: is it this
 						// machine's Kickstart? That one is deliberately LAST
 						// even though it is the cheaper of the two scans.
@@ -2300,6 +2372,7 @@ always @(posedge clk) begin
 				if (pay_idx == 24'd0) file_kick_crc <= pay_word;
 				crc_word(pay_word);
 				pay_idx <= pay_idx + 24'd1;
+				pay_end <= pay_last;
 				state   <= S_L_PAY_FETCH;
 			end
 		end
@@ -2323,7 +2396,7 @@ always @(posedge clk) begin
 			// the memory image it is being given, and refusing is the only
 			// useful answer. kick_warn still rides out on the diagnostics for
 			// anyone reading them.
-			if (kick_crc != file_kick_crc) begin
+			if (kick_ne) begin
 				kick_warn <= 1'b1;
 				load_reject(FAIL_KICK);
 			end
@@ -2669,7 +2742,7 @@ always @(posedge clk) begin
 			dma_write_mode <= 1'b0;
 			cache_flush    <= 1'b0;
 			load_ok        <= 1'b1;
-			load_busy      <= 1'b0;
+			load_fall      <= 1'b1;   // load_busy, one clock on
 			state          <= S_IDLE;
 		end
 
@@ -2679,6 +2752,7 @@ always @(posedge clk) begin
 
 	peek_scan <= peek_scan_d;
 	port_own  <= freeze_n | peek_scan_d;
+	port_own_1 <= freeze_n | peek_scan_d;
 end
 
 endmodule
