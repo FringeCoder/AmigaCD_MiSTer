@@ -94,6 +94,13 @@ module proxy68k #(
 	reg       rdtack;
 	reg       c_rw, c_uds_n, c_lds_n;
 
+	// din comes from the caches through the whole CPU data mux. It lands in a
+	// plain register and moves to rdata a clock later (cap), still no later
+	// than the edge that toggles ack_tgl.
+	reg [15:0] din_q;
+	reg        cap = 1'b0;
+	always @(posedge clk) din_q <= din;
+
 	always @(posedge clk) begin
 		if (~reset_n) begin
 			if (st != S_IDLE) begin
@@ -106,9 +113,12 @@ module proxy68k #(
 			uds_n   <= 1'b1;
 			lds_n   <= 1'b1;
 			rdtack  <= 1'b1;
+			cap     <= 1'b0;
 		end
 		else begin
 			if (ph2) rdtack <= dtack_n;
+			cap <= 1'b0;
+			if (cap) rdata <= din_q;
 
 			case (st)
 			S_IDLE:
@@ -141,7 +151,7 @@ module proxy68k #(
 				// or two: only believe it once f_hold has run out
 				if (|f_hold) f_hold <= f_hold - 2'd1;
 				else if (~dtack_n) begin
-					if (c_rw) rdata <= din;
+					cap   <= c_rw;
 					as_n  <= 1'b1;
 					uds_n <= 1'b1;
 					lds_n <= 1'b1;
@@ -204,7 +214,7 @@ module proxy68k #(
 					as_n  <= 1'b1;
 					uds_n <= 1'b1;
 					lds_n <= 1'b1;
-					if (c_rw) rdata <= din;
+					cap   <= c_rw;
 				end
 				if (ph1) begin
 					rw      <= 1'b1;

@@ -13,6 +13,9 @@
 //
 // HOLD (two seconds of ticks before insert/eject is armed) is far beyond a
 // bench; both instances get hold cleared by the bench after reset, the same way.
+// So is the debounce of a disk change (2205 ticks, 5.7M clocks): once both
+// instances are counting, the bench moves both counters to its last ticks. The
+// insert and eject sounds are counted, and a run without either fails.
 //
 // The bench counts reads, nonzero output samples and end markers met, and fails
 // on zero, so a run in which the mixer never ran cannot pass.
@@ -41,7 +44,8 @@ function [15:0] word;
 	begin
 		h = a * 32'h9E3779B1;
 		h = h ^ (h >> 15);
-		word = (h[4:0] == 0) ? 16'h8000 : h[31:16];
+		// but not in the insert sound's first word: it ended before it began
+		word = (h[4:0] == 0 && |a[20:2]) ? 16'h8000 : h[31:16];
 	end
 endfunction
 
@@ -88,12 +92,16 @@ drive_sounds_ref ref_i (
 
 always #4 clk = ~clk;
 
-integer cyc = 0, mism = 0, reads = 0, nonzero = 0, ends = 0, resets = 0, mid_rst = 0, i;
+integer cyc = 0, mism = 0, reads = 0, nonzero = 0, ends = 0, resets = 0, mid_rst = 0, ins_n = 0, ej_n = 0, muted = 0, muted_q = 0, i;
 
 always @(negedge clk) if (!rst) begin
 	cyc = cyc + 1;
 	if (rd_d & ~ddr_busy) reads = reads + 1;
 	if (l_d != 0 || r_d != 0) nonzero = nonzero + 1;
+	if (ref_i.tick && ref_i.hold == 0 && ref_i.deb == 12'd2205 && ref_i.present != ref_i.known) begin
+		if (|(ref_i.present & ~ref_i.known)) ins_n = ins_n + 1; else ej_n = ej_n + 1;
+		if (volume == 0) muted = muted + 1;
+	end
 	if (ref_i.p == 3'd4 && ref_i.smp == 16'h8000) ends = ends + 1;
 	if ({l_d, r_d, a_d, rd_d} !== {l_r, r_r, a_r, rd_r}) begin
 		if (mism < 10)
@@ -116,9 +124,14 @@ initial begin
 		if ($urandom % 200000 == 0) drive_snd[2] = ~drive_snd[2];
 		if ($urandom % 200000 == 0) drive_snd[3] = ~drive_snd[3];
 		// a disk in or out
-		if ($urandom % 400000 == 0) drive_snd[4] = ~drive_snd[4];
+		if ($urandom % 60000 == 0) drive_snd[4 + $urandom % 4] ^= 1'b1;
+		if (!ref_i.tick && dut.deb == ref_i.deb && ref_i.deb != 0 && ref_i.deb < 2200) begin
+			dut.deb = 12'd2203; ref_i.deb = 12'd2203;
+		end
+		// the sound back on right after a change nobody heard: it stays unheard
+		if (muted != muted_q) begin muted_q = muted; repeat (8) @(posedge clk); #1 volume = 2'd2; end
 		// volume, off included
-		if ($urandom % 300000 == 0) volume = $urandom;
+		if ($urandom % 50000 == 0) volume = $urandom;
 		// reset mid-run, now and then on the DUT's extra read cycle (state 6),
 		// where it skips the line/smp write the old module made on the ready
 		// clock -- invisible at the outputs, which is what this checks
@@ -132,11 +145,13 @@ initial begin
 	repeat (10) @(posedge clk);
 	$display("cycles %0d, reads %0d, nonzero samples %0d, end markers %0d, resets %0d (%0d on the extra read cycle), mismatches %0d",
 		cyc, reads, nonzero, ends, resets, mid_rst, mism);
+	$display("disks in %0d, out %0d, of these with the sound off %0d", ins_n, ej_n, muted);
+	if (ins_n == 0 || ej_n == 0 || muted == 0) $display("FAIL: no disk change, or none with the sound off");
 	if (mid_rst == 0) $display("FAIL: no reset on the extra read cycle");
 	if (reads == 0)   $display("FAIL: no DDR3 read");
 	if (nonzero == 0) $display("FAIL: the mixer never produced a sample");
 	if (ends == 0)    $display("FAIL: no end marker met");
-	if (mism == 0 && reads > 0 && nonzero > 0 && ends > 0 && mid_rst > 0) $display("RUN: PASS");
+	if (mism == 0 && reads > 0 && nonzero > 0 && ends > 0 && mid_rst > 0 && ins_n > 0 && ej_n > 0 && muted > 0) $display("RUN: PASS");
 	else $display("RUN: FAIL");
 	$finish;
 end

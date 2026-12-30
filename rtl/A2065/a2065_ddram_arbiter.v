@@ -127,22 +127,20 @@ module a2065_ddram_arbiter #(
             last_owner    <= M1;
         end
         else if (!busy) begin
+            // owner, owner_is_read and beats_left mean something only while
+            // busy, so they follow the choice every idle clock instead of
+            // waiting for the grant: a request then does not have to reach
+            // their clock enables through starting and s_waitrequest.
+            //
+            // A read burst is issued as one command, and every beat is
+            // outstanding until its data comes back. A write burst places its
+            // first beat in this same cycle, so only the remainder is.
+            owner         <= sel;
+            owner_is_read <= sel_read;
+            beats_left    <= sel_read ? {1'b0, sel_burstcount} : sel_burstcount - 1'b1;
             if (starting && !s_waitrequest) begin
-                owner         <= sel;
-                owner_is_read <= sel_read;
-                last_owner    <= sel;
-                if (sel_read) begin
-                    // The whole read burst is issued as one command; every
-                    // beat is still outstanding until its data comes back.
-                    busy       <= 1'b1;
-                    beats_left <= sel_burstcount;
-                end
-                else begin
-                    // The first write beat is placed in this same cycle, so
-                    // only the remainder is outstanding.
-                    busy       <= (sel_burstcount > 1);
-                    beats_left <= sel_burstcount - 1'b1;
-                end
+                last_owner <= sel;
+                busy       <= sel_read | (sel_burstcount > 1);
             end
         end
         else begin

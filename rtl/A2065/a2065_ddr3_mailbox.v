@@ -193,6 +193,18 @@ module a2065_ddr3_mailbox (
     // INEA write look redundant. csr0_out[6] must agree as well, so a host
     // that lost INEA (Main restarted) still gets the write.
     reg  [15:0] last_csr0;
+    // Read data from the f2sdram bridge, registered on arrival: the bridge sits
+    // far from the card, and the CSR0 and INTR logic behind this data did not fit
+    // in what the wire left (seed lottery row 71). One read is outstanding at a
+    // time and its state waits for rdv_q, so everything is one clock later and
+    // otherwise the same.
+    reg  [63:0] rd_q;
+    reg         rdv_q;
+    always @(posedge clk) rd_q <= avl_readdata;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) rdv_q <= 1'b0;
+        else        rdv_q <= avl_readdatavalid;
+
     reg         last_csr0_v;
     wire        cmd_noop = cmd_rap_s == 7'd0 && !(cmd_data_s & 16'h7F0F)
                            && last_csr0_v && cmd_data_s == last_csr0
@@ -203,7 +215,7 @@ module a2065_ddr3_mailbox (
     wire        host_valid = int_word[1];
     wire [31:0] host_lag   = host_seq - clr_seq;
     wire [15:0] pend_eff   = (host_valid && host_lag[31]) ? clr_pend : 16'd0;
-    wire [15:0] csr0_rd    = avl_readdata[15:0];
+    wire [15:0] csr0_rd    = rd_q[15:0];
     wire [15:0] csr0_poll  = |pend_eff ? csr0_sum(csr0_rd & ~pend_eff) : csr0_rd;
 
     always @(posedge clk or negedge rst_n) begin
@@ -367,12 +379,12 @@ module a2065_ddr3_mailbox (
             end
 
             S_BR_READ_D: begin
-                if (avl_readdatavalid) begin
+                if (rdv_q) begin
                     case (br_lane)
-                    2'd0: bram_resp_data <= avl_readdata[15:0];
-                    2'd1: bram_resp_data <= avl_readdata[31:16];
-                    2'd2: bram_resp_data <= avl_readdata[47:32];
-                    2'd3: bram_resp_data <= avl_readdata[63:48];
+                    2'd0: bram_resp_data <= rd_q[15:0];
+                    2'd1: bram_resp_data <= rd_q[31:16];
+                    2'd2: bram_resp_data <= rd_q[47:32];
+                    2'd3: bram_resp_data <= rd_q[63:48];
                     endcase
                     bram_resp_valid <= 1'b1;
                     state           <= S_BR_DONE;
@@ -402,27 +414,27 @@ module a2065_ddr3_mailbox (
             end
 
             S_BR_RMW_RD_D: begin
-                if (avl_readdatavalid) begin
+                if (rdv_q) begin
                     // Merge only the enabled bytes of the target lane (br_be[1]
                     // = high byte / UDS, br_be[0] = low byte / LDS); keep the
                     // read-back bytes elsewhere so byte writes don't clobber
                     // their pair or the 3 line-neighbours.
                     case (br_lane)
-                    2'd0: avl_writedata <= {avl_readdata[63:16],
-                            br_be[1] ? br_wdata[15:8] : avl_readdata[15:8],
-                            br_be[0] ? br_wdata[7:0]  : avl_readdata[7:0]};
-                    2'd1: avl_writedata <= {avl_readdata[63:32],
-                            br_be[1] ? br_wdata[15:8] : avl_readdata[31:24],
-                            br_be[0] ? br_wdata[7:0]  : avl_readdata[23:16],
-                            avl_readdata[15:0]};
-                    2'd2: avl_writedata <= {avl_readdata[63:48],
-                            br_be[1] ? br_wdata[15:8] : avl_readdata[47:40],
-                            br_be[0] ? br_wdata[7:0]  : avl_readdata[39:32],
-                            avl_readdata[31:0]};
+                    2'd0: avl_writedata <= {rd_q[63:16],
+                            br_be[1] ? br_wdata[15:8] : rd_q[15:8],
+                            br_be[0] ? br_wdata[7:0]  : rd_q[7:0]};
+                    2'd1: avl_writedata <= {rd_q[63:32],
+                            br_be[1] ? br_wdata[15:8] : rd_q[31:24],
+                            br_be[0] ? br_wdata[7:0]  : rd_q[23:16],
+                            rd_q[15:0]};
+                    2'd2: avl_writedata <= {rd_q[63:48],
+                            br_be[1] ? br_wdata[15:8] : rd_q[47:40],
+                            br_be[0] ? br_wdata[7:0]  : rd_q[39:32],
+                            rd_q[31:0]};
                     2'd3: avl_writedata <= {
-                            br_be[1] ? br_wdata[15:8] : avl_readdata[63:56],
-                            br_be[0] ? br_wdata[7:0]  : avl_readdata[55:48],
-                            avl_readdata[47:0]};
+                            br_be[1] ? br_wdata[15:8] : rd_q[63:56],
+                            br_be[0] ? br_wdata[7:0]  : rd_q[55:48],
+                            rd_q[47:0]};
                     endcase
                     avl_address    <= br_ddr3_addr;
                     avl_byteenable <= 8'hFF;
@@ -442,13 +454,13 @@ module a2065_ddr3_mailbox (
             end
 
             S_CSR_RD_D: begin
-                if (avl_readdatavalid) begin
+                if (rdv_q) begin
                     host_seq_ok <= host_valid;
                     if (!pend_eff) clr_pend <= 16'd0;
                     csr0_out   <= csr0_poll;
-                    csr1_out   <= avl_readdata[31:16];
-                    csr2_out   <= avl_readdata[47:32];
-                    csr3_out   <= avl_readdata[63:48];
+                    csr1_out   <= rd_q[31:16];
+                    csr2_out   <= rd_q[47:32];
+                    csr3_out   <= rd_q[63:48];
                     a2065_int2 <= int_word[0] && (!pend_eff || csr0_poll[7]);
                     state      <= S_IDLE;
                 end
@@ -464,9 +476,9 @@ module a2065_ddr3_mailbox (
             end
 
             S_INT_RD_D: begin
-                if (avl_readdatavalid) begin
-                    int_word       <= avl_readdata[1:0];
-                    host_seq       <= avl_readdata[63:32];
+                if (rdv_q) begin
+                    int_word       <= rd_q[1:0];
+                    host_seq       <= rd_q[63:32];
                     avl_address    <= DDR3_BASE + AV_CSR;
                     avl_burstcount <= 1;
                     avl_read       <= 1;

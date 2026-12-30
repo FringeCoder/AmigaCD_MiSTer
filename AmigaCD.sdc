@@ -252,6 +252,8 @@ set_false_path -from {*a2065_ddram*|bram_req_be[*]}    -to {*a2065_ddr3_mailbox*
 
 # clk_ddr -> clk_sys: the mailbox's held replies into their requesters' chains.
 set_false_path -from {*a2065_ddr3_mailbox*|cmd_clear}        -to {*a2065_regfile*|cmd_clear_s}
+# csr0_out..csr3_out: the regfile takes a value only when two samples agree.
+set_false_path -from {*a2065_ddr3_mailbox*|csr*_out[*]}     -to {*a2065_regfile*|csr_s1[*]}
 set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_valid}  -to {*a2065_ddram*|rv_sync0}
 set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_data[*]} -to {*a2065_ddram*|rd_sync0[*]}
 
@@ -267,23 +269,38 @@ set_false_path -from {*a2065_ddr3_mailbox*|bram_resp_data[*]} -to {*a2065_ddram*
 set_false_path -from {*a2065_ddr3_mailbox*|a2065_int2}       -to {*a2065_inst|int2_s1}
 
 # The read data registers into the TG68K: two clk_114 periods, by construction.
-# AmigaCD.sv's cpu_rdgate gives the TG68K a ready, and lets its data through,
-# only when the controller's ack was up on the edge before, inside a select
-# (ram_cs) that has been up over both edges -- registered terms only, since
-# row 30 -- and ANDs the data with that same condition. So on any clk_sys edge
-# either the TG68K's input is a constant zero or the data was loaded at least
-# two clk_114 edges earlier (cpu_cache_new loads cpu_dat_r and cpu_dat_hi only
-# on the edge its ack rises, and ack falls with the select).
+# AmigaCD.sv's cpu_rdgate gives the TG68K a ready only when the controller's
+# ack was up on the edge before, inside a select (ram_cs) that has been up over
+# both edges -- registered terms only, since row 30. The TG68K takes its data
+# bus only when that ready lets it step, and what the bus holds on any other
+# clock makes no difference to it (rtl/sim/tg68kdata: two kernels in lockstep,
+# one fed garbage). So on any clk_sys edge either the TG68K's registers do not
+# load, or the data was loaded at least
+# two clk_114 edges earlier (cpu_cache_new loads its read data registers only
+# on the edge its ack rises, and ack falls with the select). Those are cpu_dat_q
+# in ram1, and in ram2 the candidate words rq_* and the way select rd_sel /
+# rd_selh, whose mux sits behind them.
 # -start: the multiplier is in launch (clk_114) periods; the latch is clk_sys.
-# Only the TG68K: fx68k sees the ungated path and is timed as before. Proven
-# against the real controllers in rtl/sim/rdgate. These paths are families D
+# Proven against the real controllers in rtl/sim/rdgate. These paths are families D
 # and G: the worst after the 2026-10-17 sync (docs/seed-lottery.md, row 22),
 # and after the 2026-10-22 resync nearly the only ones left failing (row 28).
 # Row 29 gated with the live ack, and the cache's ack register became D and
 # G's worst launch; row 30 takes it out of every single-cycle path to the CPU.
-set rd_launch {emu|ram1|cpu_cache|cpu_dat_r[*] emu|ram2|cpu_cache|cpu_dat_r[*] emu|ram2|cpu_cache|cpu_dat_hi[*]}
+set rd_launch {emu|ram1|cpu_cache|cpu_dat_q[*] emu|ram2|cpu_cache|rq_*[*] emu|ram2|cpu_cache|rd_sel[*] emu|ram2|cpu_cache|rd_selh[*]}
 set_multicycle_path -start -setup 2 -from $rd_launch -to {emu|cpu_wrapper|cpu_inst_p|*}
 set_multicycle_path -start -hold  1 -from $rd_launch -to {emu|cpu_wrapper|cpu_inst_p|*}
+
+# The same registers into the fx68k's Irc and dbin, the only places it takes
+# its data bus. It has no such ready: it samples DTACK on enPhi2 and keeps
+# the word captured on the enPhi2 after the one that saw DTACK low, a CPU clock
+# (16 clk_114) later. What it captures on the enPhi2s before that, while the
+# cycle waits, can be the data as it changes, and is overwritten unread. Two
+# real fx68k in rtl/sim/fxdata prove it: garbage for the data's first two
+# clk_114 changes nothing. DTACK itself stays single-cycle, and so does the
+# proxy (proxy68k), whose fast read takes the word on the edge it sees ready.
+set fx_data {emu|cpu_wrapper|cpu_inst_o|excUnit|dataIo|Irc[*] emu|cpu_wrapper|cpu_inst_o|excUnit|dataIo|dbin[*]}
+set_multicycle_path -start -setup 2 -from $rd_launch -to $fx_data
+set_multicycle_path -start -hold  1 -from $rd_launch -to $fx_data
 
 # ss_ctrl's shadow readback needs no exception. It carried a multicycle from
 # shadow_rd_addr into ss_ctrl while ss_regshadow's set/clear select was
@@ -321,6 +338,14 @@ set_multicycle_path -from {emu|cpu_wrapper|cycles|hold} -to {emu|ram*} -setup 1
 set_multicycle_path -from {emu|cpu_wrapper|cycles|hold} -to {emu|ram*} -hold 0
 set_multicycle_path -from {emu|cpu_wrapper|inflight} -to {emu|ram*} -setup 1
 set_multicycle_path -from {emu|cpu_wrapper|inflight} -to {emu|ram*} -hold 0
+
+# The cache clear bit (CACR, TG68K's cclr) into the one register per cache that
+# samples it, cpu_cache_new's cc_clr_s: one clk_114 period, not the two of the
+# clk_sys -> clk_114 multicycle above. The register before it is enough to make
+# a late bit harmless as long as there is only one; the fitter may duplicate it,
+# and two copies agree only when their input has settled.
+set_multicycle_path -from {emu|cpu_wrapper|cpu_inst*} -to {emu|ram*|cpu_cache|cc_clr_s} -setup 1
+set_multicycle_path -from {emu|cpu_wrapper|cpu_inst*} -to {emu|ram*|cpu_cache|cc_clr_s} -hold 0
 
 #these constraints aren't really correct, but help fitting.
 #28MHz pixel clock might be affected when scandoubler fx is used.
@@ -380,6 +405,22 @@ set_input_delay  -clock SDRAM_CLK_out -min [expr {$sdram_tOH + $sdram_trace_min}
 # edge -- 8.809 ns instead of 17.616 -- and reports a violation the design
 # never had.
 set sdram_launch [get_clocks {emu|pll|pll_inst|altera_pll_i|cyclonev_pll|counter[0].output_counter|divclk}]
+
+# FMV card: read data from its DDR3 side (clk_114) to its bus side (clk_sys).
+# fmv_ddr writes mrdata and mline no later than the edge that toggles mack_t,
+# and changes them only for the next request. fmv_bus looks at them only once
+# the toggle is through two synchroniser stages, at least 35 ns on. Held by
+# handshake, as the buses above. Hold failed here by -0.246 (seed 6 of 963a31c)
+# and setup had under 0.1 ns left on five of eight seeds. mack_t stays timed.
+set_false_path -from {*fmv_ddr*|mline[*]}  -to {*fmv_bus*|c_wd[*]}
+set_false_path -from {*fmv_ddr*|mrdata[*]} -to {*fmv_bus*|rd_val[*]}
+
+# Scaler: which direction uses the adaptive filter. Set by the filter files the
+# user picks and still from then on; it only selects between coefficients and
+# reaches no state machine, so a change can colour a few pixels of one frame.
+# 145 loads across the scaler, -0.29 ns.
+set_false_path -from {*ascal*|o_v_poly_use_adaptive}
+set_false_path -from {*ascal*|o_h_poly_use_adaptive}
 
 # Read data comes back a cycle after the SDRAM launches it. sdram_ctrl captures
 # SDRAM_DQ into sdata_reg on the sysclk edges where sdram_state[0] is high

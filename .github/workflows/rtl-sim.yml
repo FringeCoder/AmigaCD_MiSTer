@@ -356,6 +356,9 @@ jobs:
       # Falsified on 2026-10-16: the two compares swapped, the select dropped,
       # and a sum one bit too narrow (the original compare is 32 bits wide, so
       # it never wrapped) each fail it.
+      # Since 2026-12-22 owner, owner_is_read and beats_left are compared while
+      # busy only; idle they follow the masters. Falsified: a write burst's beat
+      # count one too high.
       - name: A2065 DDR3 arbiter matches its previous version (tb_a2065_arbiter_equiv.sv)
         run: |
           set -euo pipefail
@@ -616,6 +619,40 @@ jobs:
           vvp -n tb_ss_port_own | tee out_ss_port_own.log
           grep -q "RUN: PASS" out_ss_port_own.log
 
+      # quiesced follows freeze even when it missed the edge freeze was taken on.
+      # The frozen copy gets stuck in every such round.
+      - name: Save-state freeze seen a clock apart (tb_ss_quiesce_skew.sv)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/check-icarus-warnings.sh -g2012 -o tb_ss_quiesce_skew rtl/sim/ssown/tb_ss_quiesce_skew.sv rtl/ss_quiesce.v rtl/sim/ssown/ss_quiesce_ref.v
+          vvp -n tb_ss_quiesce_skew | tee out_qskew.log
+          grep -q "RUN: PASS" out_qskew.log
+
+      # Every gate a restore passes, on a real file with one thing changed each
+      # time, in lockstep with the frozen copy. ss_ctrl decides magic, version,
+      # core_words, length, CRC and Kickstart from flags registered beside the
+      # data, not from 32-bit compares in front of load_busy. Falsified on
+      # 2026-12-22: one byte or nibble flag ignored per gate, both length limits
+      # off by one, the Kickstart gate off, and the wrong CRC wanted during the
+      # ROM scan each fail it.
+      - name: Save-state load gates (tb_ss_load_gates.sv)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/check-icarus-warnings.sh -g2012 -o tb_ss_load_gates rtl/sim/ssown/tb_ss_load_gates.sv rtl/ss_ctrl.v rtl/ss_quiesce.v rtl/ss_serdes.v rtl/ss_dma.v rtl/ss_crc32.v rtl/sim/ssown/ss_ctrl_ref.v rtl/sim/ssown/ss_quiesce_ref.v
+          vvp -n tb_ss_load_gates | tee out_ss_load_gates.log
+          grep -q "RUN: PASS" out_ss_load_gates.log
+
+      # The A2065 mailbox's CSR copies cross into clk_sys as a false path; the
+      # regfile takes one only when two samples agree. Bits arrive up to 30 ns
+      # apart here. Falsified on 2026-12-22 by the previous single register.
+      - name: A2065 CSR crossing (tb_csr_cdc.v)
+        run: |
+          set -euo pipefail
+          cd rtl/A2065/sim
+          iverilog -g2012 -o tb_csr_cdc ../a2065_regfile.v tb_csr_cdc.v
+          vvp -n tb_csr_cdc | tee out_csr_cdc.log
+          grep -q "RUN: PASS" out_csr_cdc.log
+
       # CIA-B's port B pins (drive select, motor) now come straight off a
       # register loaded with their NEXT value: the port expression applied to
       # the next-state logic of DDRB, PRB and both timers, and amiga_clk's next
@@ -661,12 +698,11 @@ jobs:
 
       # The TG68K takes a RAM read only once the data under it is two clk_114
       # periods old (AmigaCD.sv's cpu_rdgate: ready = ack one clk_114 late
-      # inside an unbroken select, registered terms only, and data ANDed with
-      # it), which is what AmigaCD.sdc's multicycle from the caches' read data
+      # inside an unbroken select, registered terms only), which is what AmigaCD.sdc's multicycle from the caches' read data
       # registers into the TG68K rests on. Runs the real sdram_ctrl and
       # ddram_ctrl under AmigaCD.sv's handshake, in all three CPU modes, plus
       # two standalone caches on random inputs: data stable under the gate and
-      # the ack still up (A), zero outside it (B), the taken word is the ack
+      # the ack still up (A), passed as it is (B), the taken word is the ack
       # word (C), ready exactly ack_q & cs & cs_q for reads and writes (D),
       # fx68k untouched (E), no ready without an ack inside the current select
       # (F), a fast hit's word equal to what READ would have loaded (G, behind
@@ -681,6 +717,32 @@ jobs:
           set -euo pipefail
           bash rtl/sim/rdgate/run.sh
 
+      # The other half of that argument: the TG68K does not look at its data
+      # bus on a clock it takes no word. Two real kernels in lockstep on random
+      # programs, one fed zero and the other garbage on those clocks, equal on
+      # every output and every clock; as 68010, 68020 and 68030. The control
+      # feeds garbage on a taken word and must fail.
+      - name: TG68K ignores its data bus between words (tg68k_data_tb.vhd)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/tg68kdata/run.sh
+
+      # sys/ascal.vhd carries local retimings (rtl/sim/ascal/ascal_local.patch):
+      # the polyphase sum registered ahead of its saturation, the luma maximum
+      # in two steps, the sweep's end of line and frame, the horizontal
+      # accumulator's difference and the last-line flags decided a step ahead.
+      # The patched scaler against the upstream one, fourteen modes, every output
+      # on every clock. Falsified on 2026-12-22: each of the changes off by one
+      # or fed a wrong channel fails. A sys/ sync that drops the patch fails
+      # here too, on purpose.
+      # 2026-12-22: the divider's parallel second step, the vertical start flag
+      # and the palette select (modes fb_pal, fb_swap). Falsified: either second
+      # step wrong, the flag a line late, the palette halves swapped.
+      - name: Scaler retimings are clock-exact (tb_ascal_equiv.vhd)
+        run: |
+          set -euo pipefail
+          bash rtl/sim/ascal/run.sh
+
       # drive_sounds registers the DDR3 read data (dd_q) before its 4:1 sample
       # select, because the HPS port's readdata straight into smp missed setup
       # in 4 of 58 seeds. That costs one clock per read; this proves the module
@@ -690,6 +752,9 @@ jobs:
       # line cache from the live port instead of dd_q, and a wrong word, each
       # fail it (the model drives garbage outside its ready cycle, which is what
       # makes the first two visible).
+      # 2026-12-22: disk changes are covered too (the bench skips the debounce).
+      # Falsified: the wrong drive side, and a muted change heard once the
+      # sound is back on.
       - name: drive_sounds matches its previous version a DDR3 clock later (tb_drive_sounds_equiv.sv)
         run: |
           set -euo pipefail
@@ -910,11 +975,31 @@ jobs:
       # zero buffer takes or zero buffer offers refused for a snoop. Falsified
       # on 2026-10-18: the FILL1 hold ignoring the ack, a way-1 D hit not
       # counted as a hit, and the buffer term ignoring snoop_act each fail it.
-      - name: Cache read request off the state decode (tb_cache_req_equiv.sv)
+      #
+      # run.sh also runs tb_cache_clear_skew.sv: the CACR clear bit sampled
+      # while it changes, late samples put in by hand. No clear may get lost;
+      # the frozen copy loses 91 of 400. No fault on hardware is known from it.
+      - name: Cache read request and clear (tb_cache_req_equiv.sv, tb_cache_clear_skew.sv)
         run: |
           set -euo pipefail
           cd rtl/sim/cachereq
           ./run.sh
+
+      # Two retimings of the DDR3 path (docs/seed-lottery.md): a write that hits
+      # a stream buffer line drops it through a register (drop_r) applied at the
+      # start of the next clock, and ram2's cache muxes its read data behind the
+      # registers instead of in front. This runs ddram_ctrl and its cache in lock
+      # step with the frozen pair from before, every output and the buffers'
+      # state compared on every clock: a CPU walking through streamed lines with
+      # posted, long and shared accesses, bridge DMA into the same lines, the
+      # second port, save-state ownership, blitter barriers and a reset, against
+      # a DDR3 model with random latency and BUSY. It fails on a zero count of
+      # any case the retiming touches. Falsified 2026-12-22 with 14 mutations:
+      # ten fail here, the way-1 select in the cache bench above and the write
+      # queue compare in tb_wq_inbuf; the last two read a raw sc_v where a
+      # pending drop has already turned streaming off, and change nothing.
+      - name: DDR3 drop and read mux retiming (tb_ddram_equiv.sv)
+        run: ./rtl/sim/ddrequiv/run.sh
 
       # Who owns each DMA slot on a copper-busy line, in every bitplane fetch
       # mode, against Copperline's cycle trace of the same copper list. Added

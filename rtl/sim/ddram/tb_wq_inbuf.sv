@@ -6,7 +6,7 @@
 // straight into the stream-buffer lines and the write queue -- addresses drawn
 // from a small pool so they collide often -- and compares the module's own
 // wq_inbuf[wq_h] with the original in_buf(wh_a) formula. Counts the true cases
-// and fails on none.
+// and fails on none. A drop still pending in drop_r counts as already applied.
 `timescale 1ns/1ns
 module tb_wq_inbuf;
 ddram_ctrl dut (.sysclk(1'b0));
@@ -19,12 +19,13 @@ reg want;
 initial begin
 	for (i = 0; i < 100000; i = i + 1) begin
 		dut.sb_v = $urandom; dut.sb_wait = $urandom; dut.sc_v = $urandom; dut.sc_wait = $urandom;
+		dut.drop_r = $urandom;
 		dut.sb_a = pick(0); dut.sc_a = pick(0);
 		for (q = 0; q < 4; q = q + 1) dut.wq_a[q] = {pick(0), 1'b0};
 		dut.wq_h = $urandom;
 		#1;
 		ha   = dut.wq_a[dut.wq_h][28:3];
-		want = ((dut.sb_v | dut.sb_wait) && (dut.sb_a == ha)) || ((dut.sc_v | dut.sc_wait) && (dut.sc_a == ha));
+		want = (((dut.sb_v & ~dut.drop_r) | dut.sb_wait) && (dut.sb_a == ha)) || (((dut.sc_v & ~dut.drop_r) | dut.sc_wait) && (dut.sc_a == ha));
 		if (want) hits = hits + 1;
 		if (dut.wq_inbuf[dut.wq_h] !== want) begin
 			if (bad < 5) $display("MISMATCH i=%0d wq_h=%0d want=%b got=%b", i, dut.wq_h, want, dut.wq_inbuf[dut.wq_h]);

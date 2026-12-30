@@ -5,6 +5,9 @@
 // version (a2065_ddram_arbiter_ref.v, frozen copy, module renamed) and requires
 // every output and both state registers that matter to match on every clock.
 //
+// beats_left, owner and owner_is_read are compared while busy: idle, the new
+// version lets them follow the masters, and nothing reads them.
+//
 // The slave side is driven at random, protocol or not: waitrequest and
 // readdatavalid toggle freely, so beats_left also walks through the values a
 // well-behaved slave would never produce, including the wrap at zero. Masters
@@ -60,9 +63,9 @@ always @(negedge clk) if (!rst) begin
 		if (ref_i.sel) st1 = st1 + 1; else st0 = st0 + 1;
 	end
 	if ({d_m0_rd, d_m1_rd, d_s_wd, d_m0_rdv, d_m1_rdv, d_m0_wait, d_m1_wait, d_s_rd, d_s_wr,
-	     d_s_addr, d_s_bc, d_s_be, dut.busy, dut.beats_left, dut.owner, dut.owner_is_read} !==
+	     d_s_addr, d_s_bc, d_s_be, dut.busy, dut.busy ? {dut.beats_left, dut.owner, dut.owner_is_read} : 11'd0} !==
 	    {r_m0_rd, r_m1_rd, r_s_wd, r_m0_rdv, r_m1_rdv, r_m0_wait, r_m1_wait, r_s_rd, r_s_wr,
-	     r_s_addr, r_s_bc, r_s_be, ref_i.busy, ref_i.beats_left, ref_i.owner, ref_i.owner_is_read}) begin
+	     r_s_addr, r_s_bc, r_s_be, ref_i.busy, ref_i.busy ? {ref_i.beats_left, ref_i.owner, ref_i.owner_is_read} : 11'd0}) begin
 		if (mism < 10)
 			$display("MISMATCH cyc %0d: busy %b/%b beats %0d/%0d wait0 %b/%b wait1 %b/%b",
 				cyc, dut.busy, ref_i.busy, dut.beats_left, ref_i.beats_left,

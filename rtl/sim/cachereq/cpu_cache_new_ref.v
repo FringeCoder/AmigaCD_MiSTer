@@ -21,6 +21,7 @@ module cpu_cache_new_ref
   input             clk,            // clock
   input             rst,            // cache reset
   input       [3:0] cpu_cache_ctrl, // CPU cache control
+  input             ext_clear,
   // D-cache software toggle (TG68K CACR bit 8). Gates dtag
   // matches independently of cpu_cache_ctrl[0]. Defaults '1' if upstream
   // doesn't drive it, preserving current behavior. See module top doc.
@@ -51,23 +52,21 @@ module cpu_cache_new_ref
   input             snoop_act,      // snoop act (write only - just update existing data in cache)
   input      [28:1] snoop_adr,      // chip address                      
   input      [15:0] snoop_dat_w,    // snoop write data
-  input       [1:0] snoop_bs
-  ,
+  input       [1:0] snoop_bs,
   input             buf_ok,
   input      [63:0] buf_dat,
-  output reg        buf_take
-  ,
+  output reg        buf_take,
   input             cpu_long,
   input      [15:0] cpu_dat_w_lo,
   output reg [15:0] cpu_dat_hi,
-  output reg        cpu_ack_l
+  output reg        cpu_ack_l,
+  output reg        cache_init_done,
+  output            cache_clear_pending
 );
 
 
 //// internal signals ////
 
-// cache init
-reg           cache_init_done;
 // state
 reg   [3:0] cpu_sm_state;
 reg   [3:0] sdr_sm_state;
@@ -126,6 +125,7 @@ wire        long_rd = LINE_TAKE && cpu_long && !cpu_ir;
 reg         cpu_sm_long;
 reg  [15:0] cpu_sm_mem_dat_lo;
 reg         cpu_sm_w2;
+reg         cpu_sm_gap;
 reg         cpu_sm_i0l, cpu_sm_i1l;
 reg   [9:0] sdr_sm_adr;
 reg         sdr_sm_itag_we;
@@ -274,10 +274,11 @@ always @ (posedge clk) begin
 		cc_clr   <= 1'b0;
 	end else begin
 		cc_clr_d <= cpu_cache_ctrl[3];
-		if (cpu_cache_ctrl[3] && !cc_clr_d)   cc_clr <= 1'b1;
+		if ((cpu_cache_ctrl[3] && !cc_clr_d) || ext_clear) cc_clr <= 1'b1;
 		else if (sdr_sm_state == SDR_SM_INIT0) cc_clr <= 1'b0;
 	end
 end
+assign cache_clear_pending = cc_clr;
 
 assign cpu_cache_enable = cpu_cache_ctrl[0];
 //assign cpu_cache_freeze = cpu_cache_ctrl[1];
@@ -308,14 +309,30 @@ wire [15:0] rd_dat    = rd_i0 ? idram0_cpu_dat_r :
                         rd_d0 ? (long_rd ? ddram0_cpu_dat_lo : ddram0_cpu_dat_r) :
                         rd_d1 ? (long_rd ? ddram1_cpu_dat_lo : ddram1_cpu_dat_r) :
                                 (long_rd ? buf_word_lo : buf_word);
+wire        wr_i2     = LINE_TAKE && cpu_long && ((itag0_match && itag0_valid) || (itag1_match && itag1_valid));
 wire [15:0] rd_dat_hi = rd_d0 ? ddram0_cpu_dat_r : rd_d1 ? ddram1_cpu_dat_r : buf_word;
 wire  [3:0] rd_tw_op  = rd_i0 ? TW_I0 : rd_i1 ? TW_I1 : rd_d0 ? TW_D0 : rd_d1 ? TW_D1 : dtag_lru ? TW_DF0 : TW_DF1;
+
+// sdr_read_req is set in READ on a miss and held in FILL1 until the ack, and
+// is 0 everywhere else -- the same value the state machine below used to
+// assign it. It has its own expression so the tag compares (rd_*) feed its
+// last LUT directly: inside the state machine they went through the shared
+// next-state decode first, two LUTs more from the tag RAM output, and that
+// was the worst path of ram2's cache (families F and H) on most seeds.
+wire rd_hit   = rd_i0 | rd_i1 | rd_d0 | rd_d1;
+wire rd_buf   = LINE_TAKE && buf_ok_r && !snoop_act && !cpu_ir && cc_den && !cache_inhibit;
+wire rq_read  = (cpu_sm_state == CPU_SM_READ) && !rd_buf;
+wire rq_fill1 = (cpu_sm_state == CPU_SM_FILL1) && !sdr_read_ack;
+
+always @ (posedge clk) begin
+  if (rst) sdr_read_req <= 1'b0;
+  else     sdr_read_req <= rq_fill1 | (rq_read & !rd_hit);
+end
 
 // cpu side state machine
 always @ (posedge clk) begin
   if (rst) begin
     fill              <= 1'b0;
-    sdr_read_req      <= 1'b0;
     wb_en             <= 1'b0;
     cpu_ack           <= 1'b0;
     cpu_ack_l         <= 1'b0;
@@ -342,7 +359,6 @@ always @ (posedge clk) begin
     cpu_sm_dline0_we  <= 1'b0;
     cpu_sm_dline1_we  <= 1'b0;
     cpu_sm_long       <= 1'b0;
-    sdr_read_req      <= 1'b0;
     wb_en             <= 1'b0;
     cpu_sm_itag_we    <= 1'b0;
     cpu_sm_dtag_we    <= 1'b0;
@@ -390,23 +406,24 @@ always @ (posedge clk) begin
         cpu_sm_mem_dat_lo <= cpu_dat_w_lo;
         cpu_sm_i0l        <= itag0_match && itag0_valid;
         cpu_sm_i1l        <= itag1_match && itag1_valid;
-        cpu_sm_w2         <= LINE_TAKE && cpu_long && ((itag0_match && itag0_valid) || (itag1_match && itag1_valid));
+        cpu_sm_w2         <= wr_i2;
+        cpu_sm_gap        <= !cpu_cs;
         cpu_sm_state <= CPU_SM_WB;
-        wb_en <= 1'b1;
-        if (!cpu_cs && !(LINE_TAKE && cpu_long && ((itag0_match && itag0_valid) || (itag1_match && itag1_valid))))
-          cpu_sm_state <= CPU_SM_IDLE;
+        wb_en <= cpu_cs || !wr_i2;
+        if (!cpu_cs && !wr_i2) cpu_sm_state <= CPU_SM_IDLE;
       end
       CPU_SM_WB : begin
         if (cpu_sm_w2) begin
           cpu_sm_w2        <= 1'b0;
+          cpu_sm_gap       <= cpu_sm_gap || !cpu_cs;
           cpu_sm_adr       <= {cpu_sm_adr[9:1], 1'b1};
           cpu_sm_mem_dat_w <= cpu_sm_mem_dat_lo;
           cpu_sm_bs        <= 2'b11;
           cpu_sm_iram0_we  <= cpu_sm_i0l;
           cpu_sm_iram1_we  <= cpu_sm_i1l;
-          if (cpu_cs) wb_en <= 1'b1;
+          if (cpu_cs && !cpu_sm_gap) wb_en <= 1'b1;
         end else
-        if (!cpu_cs) cpu_sm_state <= CPU_SM_IDLE;
+        if (!cpu_cs || cpu_sm_gap) cpu_sm_state <= CPU_SM_IDLE;
         else wb_en <= 1'b1;
       end
       CPU_SM_READ : begin
@@ -417,7 +434,9 @@ always @ (posedge clk) begin
         cpu_dat_hi <= rd_dat_hi;
         tw_op      <= rd_tw_op;
         // on hit update LRU flag in tag memory
-        if (rd_i0) begin
+        if (!cpu_cs) begin
+          cpu_sm_state <= CPU_SM_IDLE;
+        end else if (rd_i0) begin
           // data is already in instruction cache way 0
           cpu_ack <= 1'b1;
           cpu_sm_itag_we <= 1'b1;
@@ -446,8 +465,7 @@ always @ (posedge clk) begin
           cpu_sm_dline1_we <= !dtag_lru;
           cpu_sm_state     <= CPU_SM_WAIT;
         end else begin
-          // on miss fetch data from SDRAM
-          sdr_read_req <= 1'b1;
+          // on miss fetch data from SDRAM (sdr_read_req: see rq_read)
           cpu_sm_state <= CPU_SM_FILL1;
           // begin tracking this fill line for the snoop interlock
           fill_active  <= 1'b1;
@@ -463,10 +481,7 @@ always @ (posedge clk) begin
         tw_tag <= cpu_adr_tag;
         fill <= 1'b1;
         cpu_sm_adr <= cpu_adr[10:1]; 
-        if (!sdr_read_ack) begin
-          sdr_read_req <= 1'b1;
-        end else begin
-          sdr_read_req <= 1'b0;
+        if (sdr_read_ack) begin
           // read data to cpu
           cpu_dat_r <= sdr_dat_r;
           cpu_ack <= 1'b1;
@@ -571,6 +586,7 @@ always @ (posedge clk) begin
         fill_snooped <= 1'b0;
         cpu_sm_state <= CPU_SM_IDLE;
       end
+      default: cpu_sm_state <= CPU_SM_IDLE;
     endcase
     // snoop interlock: a chip/bridge write hitting the line currently being
     // filled is remembered so the line is invalidated at fill completion.
@@ -655,6 +671,7 @@ always @ (posedge clk) begin
         sdr_sm_dram1_we <= sdr_dtag1_match && sdr_dtag1_valid && cc_den;
         sdr_sm_state <= SDR_SM_IDLE;
       end
+      default: sdr_sm_state <= SDR_SM_INIT0;
     endcase
   end
 end
@@ -701,7 +718,7 @@ assign idram0_sdr_bs    = snoop_bs;
 assign idram0_sdr_we    = sdr_sm_iram0_we;
 assign idram0_sdr_dat_w = sdr_sm_mem_dat_w;
 
-dpram_be_1024x16_ref idram0 (
+dpram_be_1024x16 idram0 (
   .clock      (clk              ),
   .address_a  (idram0_cpu_adr   ),
   .byteena_a  (idram0_cpu_bs    ),
@@ -725,7 +742,7 @@ assign idram1_sdr_bs    = snoop_bs;
 assign idram1_sdr_we    = sdr_sm_iram1_we;
 assign idram1_sdr_dat_w = sdr_sm_mem_dat_w;
 
-dpram_be_1024x16_ref idram1 (
+dpram_be_1024x16 idram1 (
   .clock      (clk              ),
   .address_a  (idram1_cpu_adr   ),
   .byteena_a  (idram1_cpu_bs    ),
@@ -778,7 +795,7 @@ wire [63:0] d0_q;
 wire [63:0] d1_q;
 genvar b;
 for (b = 0; b < 4; b = b + 1) begin : bank
-  dpram_be_256x16_ref d0 (
+  dpram_be_256x16 d0 (
     .clock      (clk                                                       ),
     .address_a  (cpu_sm_dline0_we ? cpu_sm_line_idx : d0_wadr[9:2]         ),
     .byteena_a  (cpu_sm_dline0_we ? 2'b11 : cpu_sm_bs                      ),
@@ -791,7 +808,7 @@ for (b = 0; b < 4; b = b + 1) begin : bank
     .data_b     (sdr_sm_mem_dat_w                                          ),
     .q_b        (                                                          )
   );
-  dpram_be_256x16_ref d1 (
+  dpram_be_256x16 d1 (
     .clock      (clk                                                       ),
     .address_a  (cpu_sm_dline1_we ? cpu_sm_line_idx : d1_wadr[9:2]         ),
     .byteena_a  (cpu_sm_dline1_we ? 2'b11 : cpu_sm_bs                      ),
@@ -823,7 +840,7 @@ assign ddram0_sdr_bs    = snoop_bs;
 assign ddram0_sdr_we    = sdr_sm_dram0_we;
 assign ddram0_sdr_dat_w = sdr_sm_mem_dat_w;
 
-dpram_be_1024x16_ref ddram0 (
+dpram_be_1024x16 ddram0 (
   .clock      (clk              ),
   .address_a  (ddram0_cpu_adr   ),
   .byteena_a  (ddram0_cpu_bs    ),
@@ -847,7 +864,7 @@ assign ddram1_sdr_bs    = snoop_bs;
 assign ddram1_sdr_we    = sdr_sm_dram1_we;
 assign ddram1_sdr_dat_w = sdr_sm_mem_dat_w;
 
-dpram_be_1024x16_ref ddram1 (
+dpram_be_1024x16 ddram1 (
   .clock      (clk              ),
   .address_a  (ddram1_cpu_adr   ),
   .byteena_a  (ddram1_cpu_bs    ),
@@ -875,96 +892,5 @@ always @ (posedge clk) begin
     fill_tag <= cpu_adr_tag;
   end
 end
-
-endmodule
-
-
-module dpram_be_1024x16_ref
-(
-	input         clock,
-
-	input	  [9:0] address_a,
-	input	  [1:0] byteena_a,
-	input	 [15:0] data_a,
-	input         wren_a,
-	output [15:0] q_a,
-
-	input	  [9:0] address_b,
-	input	  [1:0] byteena_b,
-	input	 [15:0] data_b,
-	input	        wren_b,
-	output [15:0] q_b
-);
-
-dpram #(10,8) ram_l
-(
-	.clock(clock),
-	.address_a(address_a),
-	.data_a(data_a[7:0]),
-	.wren_a(byteena_a[0] & wren_a),
-	.q_a(q_a[7:0]),
-	.address_b(address_b),
-	.data_b(data_b[7:0]),
-	.wren_b(byteena_b[0] & wren_b),
-	.q_b(q_b[7:0])
-);
-
-dpram #(10,8) ram_u
-(
-	.clock(clock),
-	.address_a(address_a),
-	.data_a(data_a[15:8]),
-	.wren_a(byteena_a[1] & wren_a),
-	.q_a(q_a[15:8]),
-	.address_b(address_b),
-	.data_b(data_b[15:8]),
-	.wren_b(byteena_b[1] & wren_b),
-	.q_b(q_b[15:8])
-);
-
-endmodule
-
-module dpram_be_256x16_ref
-(
-	input         clock,
-
-	input	  [7:0] address_a,
-	input	  [1:0] byteena_a,
-	input	 [15:0] data_a,
-	input         wren_a,
-	output [15:0] q_a,
-
-	input	  [7:0] address_b,
-	input	  [1:0] byteena_b,
-	input	 [15:0] data_b,
-	input	        wren_b,
-	output [15:0] q_b
-);
-
-dpram #(8,8) ram_l
-(
-	.clock(clock),
-	.address_a(address_a),
-	.data_a(data_a[7:0]),
-	.wren_a(byteena_a[0] & wren_a),
-	.q_a(q_a[7:0]),
-	.address_b(address_b),
-	.data_b(data_b[7:0]),
-	.wren_b(byteena_b[0] & wren_b),
-	.q_b(q_b[7:0])
-);
-
-dpram #(8,8) ram_u
-(
-	.clock(clock),
-	.address_a(address_a),
-	.data_a(data_a[15:8]),
-	.wren_a(byteena_a[1] & wren_a),
-	.q_a(q_a[15:8]),
-	.address_b(address_b),
-	.data_b(data_b[15:8]),
-	.wren_b(byteena_b[1] & wren_b),
-	.q_b(q_b[15:8])
-);
 
 endmodule

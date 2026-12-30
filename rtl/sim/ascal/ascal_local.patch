@@ -1,0 +1,605 @@
+--- a/a/ascal.vhd
++++ b/b/ascal.vhd
+@@ -454,7 +454,7 @@
+ 	SIGNAL o_fb_pal_dr2 : unsigned(23 DOWNTO 0);
+ 	SIGNAL o_fb_pal_dr_x2 : unsigned(47 DOWNTO 0);
+ 	SIGNAL pal_idx: unsigned(7 DOWNTO 0);
+-	SIGNAL pal_idx_lsb: std_logic;
++	SIGNAL pal_hi,pal_lo: std_logic; -- which half of the RAM word, both 0 when not 8bpp
+ 	SIGNAL pal1_mem : arr_uv48(0 TO 127);
+ 	SIGNAL pal2_mem : arr_uv24(0 TO 255);
+ 	ATTRIBUTE ramstyle of pal1_mem : signal is "no_rw_check";
+@@ -462,6 +462,7 @@
+ 	SIGNAL o_htotal,o_hsstart,o_hsend : uint12;
+ 	SIGNAL o_hmin,o_hmax,o_hdisp,o_v_hmin_adj : uint12;
+ 	SIGNAL o_hsize,o_vsize : uint12;
++	SIGNAL o_hsize3 : natural RANGE 0 TO 3*4095;
+ 	SIGNAL o_vtotal,o_vsstart,o_vsend : uint12;
+ 	SIGNAL o_vrr,o_isync,o_isync2 : std_logic;
+ 	SIGNAL o_vrr_sync,o_vrr_sync2 : boolean;
+@@ -510,16 +511,24 @@
+ 	SIGNAL o_ler0,o_ler1,o_ler2,o_ler3       : type_pix;
+ 	SIGNAL o_lex0,o_lex1,o_lex2,o_lex3       : std_logic;
+ 	SIGNAL o_wr : unsigned(3 DOWNTO 0);
++	SIGNAL o_vcpt_pre2_min : boolean; -- o_vcpt_pre2 = o_vmin, decided a step ahead
+ 	SIGNAL o_hcpt,o_vcpt,o_vcpt_pre,o_vcpt_pre2,o_vcpt_pre3,o_vcpt2 : uint12;
+ 	SIGNAL o_ihsize,o_ihsizem,o_ivsize : uint12;
+ 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
+ 
+ 	SIGNAL o_vfrac : unsigned(11 DOWNTO 0);
+-	SIGNAL o_hfrac : arr_frac(0 TO 9);
++	SIGNAL o_hfrac : arr_frac(2 TO 9);
+ 	ATTRIBUTE ramstyle OF o_hfrac : SIGNAL IS "logic"; -- avoid blockram shift register
+ 
++	-- AmigaCD: o_hacc_next - 2*o_hsize, kept as a register beside it instead of
++	-- subtracted in front of the adder, and 2*(o_ihsize - o_hsize), its step.
++	SIGNAL o_hacc_dif,o_hacc_step : natural RANGE 0 TO 8*OHRESH-1;
+ 	SIGNAL o_hacc,o_hacc_ini,o_hacc_next,o_vacc,o_vacc_next,o_vacc_ini : natural RANGE 0 TO 4*OHRESH-1;
+ 	SIGNAL o_hsv,o_vsv,o_dev,o_pev,o_end : unsigned(0 TO 11);
++	-- AmigaCD: the sweep's end of line and end of frame, decided a step ahead,
++	-- and the two halves of o_pev(0), which nothing else reads.
++	SIGNAL o_hlast,o_vlast : boolean;
++	SIGNAL o_pevh,o_pevv : std_logic;
+ 	SIGNAL o_hsp,o_vss : std_logic;
+ 	SIGNAL o_vcarrym,o_prim : boolean;
+ 	SIGNAL o_read,o_read_pre : std_logic;
+@@ -547,16 +556,18 @@
+ 	SIGNAL o_vpix_inner : arr_pix(0 TO 6);
+ 
+ 	SIGNAL o_vpe : std_logic;
+-	SIGNAL o_div : arr_div(0 TO 2); --uint12;
+-	SIGNAL o_dir : arr_frac(0 TO 2);
++	SIGNAL o_div : arr_div(0 TO 3); --uint12;
++	SIGNAL o_dir : arr_frac(0 TO 3);
+ 	ATTRIBUTE ramstyle OF o_div, o_dir : SIGNAL IS "logic"; -- avoid blockram shift register
+ 	SIGNAL o_vdivi : unsigned(12 DOWNTO 0);
+ 	SIGNAL o_vdivr : unsigned(24 DOWNTO 0);
+ 	SIGNAL o_divstart : std_logic;
+ 	SIGNAL o_divrun : std_logic;
+ 	SIGNAL o_hacpt,o_vacpt : unsigned(11 DOWNTO 0);
++	SIGNAL o_vacpt_gt,o_vacpt_eq : boolean; -- AmigaCD: o_vacpt against o_ivsize
+ 	SIGNAL o_vacptl : unsigned(1 DOWNTO 0);
+ 	signal o_newres : integer range 0 to 3;
++	signal o_newres_nz : std_logic := '0'; -- o_newres > 0, decided a step ahead
+ 
+ 	-----------------------------------------------------------------------------
+ 	FUNCTION shift_ishift(shift : unsigned(0 TO 119);
+@@ -1017,6 +1028,17 @@
+ 		r0,r1,b0,b1,g0,g1 : signed(26 DOWNTO 0);
+ 	END RECORD;
+ 
++	-- AmigaCD, not upstream: the polyphase sum before saturation, 5.14.
++	-- Sum, saturation and the route to the pixel register's clear were one
++	-- 6.7 ns period, the scaler's worst path; the sum is registered and
++	-- saturated behind the register instead. Same latency, same pixels. This,
++	-- the two-step poly_lum, o_hlast / o_vlast, o_pevh / o_pevv, o_hacc_dif /
++	-- o_hacc_step and o_vacpt_gt / o_vacpt_eq are the local changes in this
++	-- file; rtl/sim/ascal proves them clock-exact.
++	TYPE type_poly_s IS RECORD
++		r,g,b : unsigned(18 DOWNTO 0);
++	END RECORD;
++
+ 	SIGNAL o_h_poly_mem : arr_uv40(0 TO 2**FRAC-1);
+ 	SIGNAL o_v_poly_mem : arr_uv40(0 TO 2**FRAC-1);
+ 	SIGNAL o_a_poly_mem : arr_uv40(0 TO 2**FRAC-1);
+@@ -1029,8 +1051,9 @@
+ 	SIGNAL o_poly_phase_a, o_poly_phase_a2, o_poly_phase_a3 : poly_phase_t;
+ 	SIGNAL o_poly_phase_b,o_poly_phase_b2,o_poly_phase_b3 : poly_phase_t;
+ 	SIGNAL o_v_poly_phase, o_v_poly_phase2, o_h_poly_phase, o_poly_phase, o_poly_phase1 : poly_phase_interp_t;
+-	SIGNAL o_v_poly_pix, o_h_poly_pix, o_h_lum_pix, o_v_lum_pix : type_pix;
+-	SIGNAL o_poly_lum, o_poly_lum1 : unsigned(7 DOWNTO 0);
++	SIGNAL o_h_lum_pix, o_v_lum_pix : type_pix;
++	SIGNAL o_v_poly_s, o_h_poly_s : type_poly_s;
++	SIGNAL o_poly_lum_rg, o_poly_lum_b, o_poly_lum1 : unsigned(7 DOWNTO 0);
+ 	SIGNAL o_poly_lerp_ta, o_poly_lerp_tb : signed(9 DOWNTO 0);
+ 	SIGNAL o_h_poly_t,o_h_poly_t2,o_v_poly_t   : type_poly_t;
+ 
+@@ -1070,12 +1093,21 @@
+ 		RETURN t;
+ 	END FUNCTION;
+ 
+-	FUNCTION poly_final(t : type_poly_t) RETURN type_pix IS
++	FUNCTION poly_sum(t : type_poly_t) RETURN type_poly_s IS
++		VARIABLE p : type_poly_s;
++	BEGIN
++		p.r:=unsigned(t.r0(26 DOWNTO 8)+t.r1(26 DOWNTO 8));
++		p.g:=unsigned(t.g0(26 DOWNTO 8)+t.g1(26 DOWNTO 8));
++		p.b:=unsigned(t.b0(26 DOWNTO 8)+t.b1(26 DOWNTO 8));
++		RETURN p;
++	END FUNCTION;
++
++	FUNCTION poly_bound(t : type_poly_s) RETURN type_pix IS
+ 		VARIABLE p : type_pix;
+ 	BEGIN
+-		p.r:=bound(unsigned(t.r0(26 DOWNTO 8)+t.r1(26 DOWNTO 8)),15);
+-		p.g:=bound(unsigned(t.g0(26 DOWNTO 8)+t.g1(26 DOWNTO 8)),15);
+-		p.b:=bound(unsigned(t.b0(26 DOWNTO 8)+t.b1(26 DOWNTO 8)),15);
++		p.r:=bound(t.r,15);
++		p.g:=bound(t.g,15);
++		p.b:=bound(t.b,15);
+ 		RETURN p;
+ 	END FUNCTION;
+ 
+@@ -1125,33 +1157,16 @@
+ 	END FUNCTION;
+ 
+ 
+-	FUNCTION poly_lum(p : type_pix) RETURN unsigned IS
+-		VARIABLE v : UNSIGNED(7 DOWNTO 0);
++	-- The adaptive filter's luma is the maximum of R, G and B, taken in two
++	-- steps: max(R,G) into o_poly_lum_rg, then against B into o_poly_lum1.
++	FUNCTION max8(a : unsigned(7 DOWNTO 0);
++								b : unsigned(7 DOWNTO 0)) RETURN unsigned IS
+ 	BEGIN
+-		-- 0.375 R + 0.5 G + 0.125 B
+-		--v := ("00" & p.r(7 DOWNTO 2)) + ("000" & p.r(7 DOWNTO 3)) + ("0" & p.g(7 DOWNTO 1)) + ("000" & p.b(7 DOWNTO 3));
+-
+-		-- 0.25 R + 0.5 G + 0.25 B
+-		-- v := ( ("00" & p.r(7 DOWNTO 2)) + ("0" & p.g(7 DOWNTO 1)) + ("00" & p.b(7 DOWNTO 2)) );
+-
+-		-- Just OR them all together
+-		--v := (p.r OR p.g OR p.b);
+-
+-		-- Maximum
+-		IF p.r > p.g THEN
+-			v := p.r;
++		IF a > b THEN
++			RETURN a;
+ 		ELSE
+-			v := p.g;
+-		END IF;
+-
+-		IF p.b > v THEN
+-			v := p.b;
++			RETURN b;
+ 		END IF;
+-
+-		-- 100%
+-		-- v := "1111111";
+-
+-		RETURN v;
+ 	END FUNCTION;
+ BEGIN
+ 
+@@ -1868,6 +1883,7 @@
+ 		VARIABLE hpix_v : type_pix;
+ 		VARIABLE hcarry_v,vcarry_v : boolean;
+ 		VARIABLE dif_v : natural RANGE 0 TO 8*OHRESH-1;
++		VARIABLE hsum_v,hdif_v : natural RANGE 0 TO 8*OHRESH-1;
+ 		VARIABLE off_v : natural RANGE 0 TO 15;
+ 	BEGIN
+ 		IF o_reset_na='0' THEN
+@@ -1951,11 +1967,13 @@
+ 
+ 				IF (o_newres > 0) then
+ 					o_newres <= o_newres- 1;
++					o_newres_nz <= to_std_logic(o_newres > 1);
+ 				END IF;
+ 			END IF;
+ 
+ 			IF (swblack = '1' and o_fb_ena = '0' and (o_ihsize /= i_hrsize or o_ivsize /= i_vrsize)) then
+ 				o_newres <= 3;
++				o_newres_nz <= '1';
+ 			END IF;
+ 
+ 			-- Simultaneous change of input and output framebuffers
+@@ -2056,6 +2074,7 @@
+ 
+ 			o_vacc_ini<=(o_vsize - o_ivsize + 8192) MOD 8192;
+ 			o_hacc_ini<=(o_hsize + o_ihsize + 8192) MOD 8192;
++			o_hacc_step<=(2*o_ihsize - 2*o_hsize + 8*OHRESH) MOD (8*OHRESH);
+ 
+ 			--Alternate phase
+ 			--o_vacc_ini<=o_ivsize;
+@@ -2089,16 +2108,20 @@
+ 						vcarry_v:=true;
+ 					END IF;
+ 
+-					IF o_vcpt_pre2=o_vmin THEN
++					IF o_vcpt_pre2_min THEN
+ 						o_vacc     <=o_vacc_ini;
+ 						o_vacc_next<=o_vacc_ini + 2*o_ivsize;
+ 						o_vacpt <=x"001";
++						o_vacpt_gt<=(1>o_ivsize);
++						o_vacpt_eq<=(1=o_ivsize);
+ 						o_vacptl<="01";
+ 						vcarry_v:=false;
+ 					END IF;
+ 
+ 					IF vcarry_v THEN
+ 						o_vacpt<=o_vacpt+1;
++						o_vacpt_gt<=(to_integer(o_vacpt+1)>o_ivsize);
++						o_vacpt_eq<=(to_integer(o_vacpt+1)=o_ivsize);
+ 					END IF;
+ 					IF vcarry_v AND o_prim THEN
+ 						o_vacptl<=o_vacptl+1;
+@@ -2208,6 +2231,7 @@
+ 						o_ihsizem<=o_ihsize + o_off(0) - 2;
+ 						o_hacc     <=o_hacc_ini;
+ 						o_hacc_next<=o_hacc_ini + 2*o_ihsize;
++						o_hacc_dif <=(o_hacc_ini + o_hacc_step) MOD (8*OHRESH);
+ 						o_hacpt    <=x"000";
+ 						o_dcpt_clr <= '1';
+ 						o_dshi<=2;
+@@ -2237,16 +2261,24 @@
+ 				WHEN sCOPY =>
+ 					-- dshi : Force shift first two or three pixels of each line
+ 					IF o_dshi=0 THEN
+-						dif_v:=(o_hacc_next - 2*o_hsize + (8*OHRESH)) MOD (8*OHRESH);
+-						IF dif_v>=4*OHRESH THEN
++						IF o_hacc_dif>=4*OHRESH THEN
+ 							o_hacc<=o_hacc_next;
+-							o_hacc_next<=o_hacc_next + 2*o_ihsize;
++							hsum_v:=(o_hacc_next + 2*o_ihsize) MOD (8*OHRESH);
++							hdif_v:=(o_hacc_dif + 2*o_ihsize) MOD (8*OHRESH);
+ 							hcarry_v:=false;
+ 						ELSE
+-							o_hacc<=dif_v;
+-							o_hacc_next<=(dif_v + 2*o_ihsize + (4*OHRESH)) MOD (4*OHRESH);
++							o_hacc<=o_hacc_dif;
++							hsum_v:=(o_hacc_dif + 2*o_ihsize) MOD (8*OHRESH);
++							hdif_v:=(o_hacc_dif + o_hacc_step) MOD (8*OHRESH);
+ 							hcarry_v:=true;
+ 						END IF;
++						-- o_hacc_next drops the sum's top bit, so o_hacc_dif must too
++						o_hacc_next<=hsum_v MOD (4*OHRESH);
++						IF hsum_v>=4*OHRESH THEN
++							o_hacc_dif<=(hdif_v + 4*OHRESH) MOD (8*OHRESH);
++						ELSE
++							o_hacc_dif<=hdif_v;
++						END IF;
+ 						o_dcpt_inc <= '1';
+ 					ELSE
+ 						o_dshi<=o_dshi-1;
+@@ -2303,11 +2335,14 @@
+ 					hpix_v:=(r=>o_hpixs.b,g=>o_hpixs.g,b=>o_hpixs.r);
+ 				END IF;
+ 				IF o_format(2 DOWNTO 0)="011" THEN
+-					-- 8bpp indexed colour mode
+-					hpix_v:=(r=>o_fb_pal_dr(23 DOWNTO 16),g=>o_fb_pal_dr(15 DOWNTO 8),
+-									 b=>o_fb_pal_dr(7 DOWNTO 0));
++					hpix_v:=(OTHERS =>(OTHERS =>'0'));
+ 				END IF;
+-				IF (o_newres > 0) then
++				-- 8bpp indexed colour mode. o_fb_pal_dr is zero in every other, so
++				-- the palette RAM, late and unregistered, only has to be ORed in.
++				hpix_v:=(r=>hpix_v.r OR o_fb_pal_dr(23 DOWNTO 16),
++								 g=>hpix_v.g OR o_fb_pal_dr(15 DOWNTO 8),
++								 b=>hpix_v.b OR o_fb_pal_dr(7 DOWNTO 0));
++				IF o_newres_nz = '1' then
+ 					hpix_v := (others => (others => '0'));
+ 				END IF;
+ 				o_hpix0<=hpix_v;
+@@ -2411,10 +2446,12 @@
+ 			END IF;
+ 
+ 			IF o_v_poly_use_adaptive='1' THEN
+-				o_poly_lum<=poly_lum(o_v_lum_pix);
++				o_poly_lum_rg<=max8(o_v_lum_pix.r,o_v_lum_pix.g);
++				o_poly_lum_b <=o_v_lum_pix.b;
+ 				o_a_poly_addr<=o_v_poly_addr;
+ 			ELSIF o_h_poly_use_adaptive='1' THEN
+-				o_poly_lum<=poly_lum(o_h_lum_pix);
++				o_poly_lum_rg<=max8(o_h_lum_pix.r,o_h_lum_pix.g);
++				o_poly_lum_b <=o_h_lum_pix.b;
+ 				o_a_poly_addr<=to_integer(hfrac3_v);
+ 			END IF;
+ 
+@@ -2429,7 +2466,7 @@
+ 
+ 			o_h_poly_phase_a2<=o_h_poly_phase_a;
+ 			o_v_poly_phase_a2<=o_v_poly_phase_a;
+-			o_poly_lum1<=o_poly_lum;
++			o_poly_lum1<=max8(o_poly_lum_b,o_poly_lum_rg);
+ 
+ 			-- C5 / HC5 / VC6
+ 			o_poly_lerp_ta<=signed(to_unsigned(256,10) - resize(o_poly_lum1,10));
+@@ -2478,7 +2515,8 @@
+ 		END PROCESS;
+ 
+ 		pal_idx <= shift_opack(o_acpt4,o_shift,o_dr,o_format)(0 TO 7);
+-		pal_idx_lsb <= pal_idx(0) WHEN rising_edge(o_clk);
++		pal_hi <= pal_idx(0) AND to_std_logic(o_format(2 DOWNTO 0)="011") WHEN rising_edge(o_clk);
++		pal_lo <= NOT pal_idx(0) AND to_std_logic(o_format(2 DOWNTO 0)="011") WHEN rising_edge(o_clk);
+ 		o_fb_pal_dr_x2 <= pal1_mem(to_integer(pal_idx(7 DOWNTO 1))) WHEN rising_edge(o_clk);
+ 	END GENERATE GenPal1;
+ 
+@@ -2494,11 +2532,14 @@
+ 		END PROCESS;
+ 
+ 		o_fb_pal_dr2 <= pal2_mem(to_integer(pal_idx(7 DOWNTO 0))) WHEN rising_edge(o_clk);
+-		o_fb_pal_dr <= o_fb_pal_dr2 when pal_n = '1' else o_fb_pal_dr_x2(47 DOWNTO 24) WHEN pal_idx_lsb = '1' ELSE o_fb_pal_dr_x2(23 DOWNTO 0);
++		o_fb_pal_dr <= (o_fb_pal_dr2 AND (23 DOWNTO 0 => pal_hi OR pal_lo)) WHEN pal_n = '1' ELSE
++									 (o_fb_pal_dr_x2(47 DOWNTO 24) AND (23 DOWNTO 0 => pal_hi)) OR
++									 (o_fb_pal_dr_x2(23 DOWNTO 0) AND (23 DOWNTO 0 => pal_lo));
+ 	END GENERATE GenPal2;
+ 
+ 	GenPal1not2:IF PALETTE and not PALETTE2 GENERATE
+-		o_fb_pal_dr <= o_fb_pal_dr_x2(47 DOWNTO 24) WHEN pal_idx_lsb = '1' ELSE o_fb_pal_dr_x2(23 DOWNTO 0);
++		o_fb_pal_dr <= (o_fb_pal_dr_x2(47 DOWNTO 24) AND (23 DOWNTO 0 => pal_hi)) OR
++									 (o_fb_pal_dr_x2(23 DOWNTO 0) AND (23 DOWNTO 0 => pal_lo));
+ 	END GENERATE GenPal1not2;
+ 
+ 	GenNoPal:IF NOT PALETTE GENERATE
+@@ -2543,22 +2584,47 @@
+ 	HSCAL:PROCESS(o_clk) IS
+ 		VARIABLE div_v : unsigned(20 DOWNTO 0);
+ 		VARIABLE dir_v : unsigned(11 DOWNTO 0);
++
++		-- Two steps of the divider: subtract (or add back, below zero) h1,
++		-- (the first of all always subtracts, o_hacc can reach bit 20 by itself)
++		-- then h2, half of it. The second adder waited for the sign of the
++		-- first. Both its results are now worked out beside the first, from
++		-- div directly (h1+h2 = h3 = 3*h2 and h1-h2 = h2), and the sign picks.
++		PROCEDURE div_step(neg : IN std_logic; -- add back, not subtract: div's sign
++											 div : INOUT unsigned(20 DOWNTO 0);
++											 h1,h2,h3 : IN natural;
++											 q1 : OUT std_logic; q2 : OUT std_logic) IS
++			VARIABLE one_v,far_v,near_v : unsigned(20 DOWNTO 0);
++		BEGIN
++			IF neg='0' THEN
++				one_v :=div-to_unsigned(h1,21);
++				far_v :=div-to_unsigned(h3,21);
++				near_v:=div-to_unsigned(h2,21);
++			ELSE
++				one_v :=div+to_unsigned(h1,21);
++				far_v :=div+to_unsigned(h3,21);
++				near_v:=div+to_unsigned(h2,21);
++			END IF;
++			IF one_v(20)=neg THEN
++				div:=far_v;
++			ELSE
++				div:=near_v;
++			END IF;
++			q1:=NOT one_v(20);
++			q2:=NOT div(20);
++		END PROCEDURE;
+ 	BEGIN
+ 		IF rising_edge(o_clk) THEN
++			-- 3 * o_hsize, which only moves with the video mode
++			o_hsize3<=3*o_hsize;
++
+ 			-- Pipeline signals
+ 			-----------------------------------
+ 			-- Pipelined 8 bits non-restoring divider. Cycle 1
+ 			dir_v:=x"000";
+ 			div_v:=to_unsigned(o_hacc * 256,21);
+ 
+-			div_v:=div_v-to_unsigned(o_hsize*256,21);
+-			dir_v(11):=NOT div_v(20);
+-			IF div_v(20)='0' THEN
+-				div_v:=div_v-to_unsigned(o_hsize*128,21);
+-			ELSE
+-				div_v:=div_v+to_unsigned(o_hsize*128,21);
+-			END IF;
+-			dir_v(10):=NOT div_v(20);
++			div_step('0',div_v,o_hsize*256,o_hsize*128,o_hsize3*128,dir_v(11),dir_v(10));
+ 
+ 			o_div(0)<=div_v;
+ 			o_dir(0)<=dir_v;
+@@ -2566,19 +2632,7 @@
+ 			-- Cycle 2
+ 			div_v:=o_div(0);
+ 			dir_v:=o_dir(0);
+-			IF div_v(20)='0' THEN
+-				div_v:=div_v-to_unsigned(o_hsize*64,21);
+-			ELSE
+-				div_v:=div_v+to_unsigned(o_hsize*64,21);
+-			END IF;
+-			dir_v( 9):=NOT div_v(20);
+-
+-			IF div_v(20)='0' THEN
+-				div_v:=div_v-to_unsigned(o_hsize*32,21);
+-			ELSE
+-				div_v:=div_v+to_unsigned(o_hsize*32,21);
+-			END IF;
+-			dir_v( 8):=NOT div_v(20);
++			div_step(div_v(20),div_v,o_hsize*64,o_hsize*32,o_hsize3*32,dir_v(9),dir_v(8));
+ 
+ 			o_div(1)<=div_v;
+ 			o_dir(1)<=dir_v;
+@@ -2587,19 +2641,7 @@
+ 			div_v:=o_div(1);
+ 			dir_v:=o_dir(1);
+ 			IF FRAC>4 THEN
+-				IF div_v(20)='0' THEN
+-					div_v:=div_v-to_unsigned(o_hsize*16,21);
+-				ELSE
+-					div_v:=div_v+to_unsigned(o_hsize*16,21);
+-				END IF;
+-				dir_v(7):=NOT div_v(20);
+-
+-				IF div_v(20)='0' THEN
+-					div_v:=div_v-to_unsigned(o_hsize*8,21);
+-				ELSE
+-					div_v:=div_v+to_unsigned(o_hsize*8,21);
+-				END IF;
+-				dir_v(6):=NOT div_v(20);
++				div_step(div_v(20),div_v,o_hsize*16,o_hsize*8,o_hsize3*8,dir_v(7),dir_v(6));
+ 			END IF;
+ 			o_div(2)<=div_v;
+ 			o_dir(2)<=dir_v;
+@@ -2613,7 +2655,15 @@
+ 					div_v:=div_v+to_unsigned(o_hsize*4,21);
+ 				END IF;
+ 				dir_v(5):=NOT div_v(20);
++			END IF;
++			-- Fourth register: o_hfrac(1) only fed o_hfrac(2), so the last step
++			-- of the divider takes that clock instead.
++			o_div(3)<=div_v;
++			o_dir(3)<=dir_v;
+ 
++			div_v:=o_div(3);
++			dir_v:=o_dir(3);
++			IF FRAC>6 THEN
+ 				IF div_v(20)='0' THEN
+ 					div_v:=div_v-to_unsigned(o_hsize*2,21);
+ 				ELSE
+@@ -2623,8 +2673,8 @@
+ 			END IF;
+ 
+ 			-----------------------------------
+-			o_hfrac(1)<=dir_v;
+-			o_hfrac(2 TO 9) <= o_hfrac(1 TO 8);
++			o_hfrac(2)<=dir_v;
++			o_hfrac(3 TO 9) <= o_hfrac(2 TO 8);
+ 
+ 			o_copyv(1 TO 14)<=o_copyv(0 TO 13);
+ 			o_dcptv_clr(1 TO 12)<=o_dcpt_clr & o_dcptv_clr(1 TO 11);
+@@ -2696,8 +2746,8 @@
+ 			-- C9 : Apply Polyphase
+ 			o_h_poly_t<=poly_calc(o_h_poly_phase,o_hpixq(8));
+ 
+-			-- C10 : Sum and bound
+-			o_h_poly_pix<=poly_final(o_h_poly_t);
++			-- C10 : Sum. Bound in C11
++			o_h_poly_s<=poly_sum(o_h_poly_t);
+ 
+ 			-- C11 : Select interpoler ----------------------------
+ 			o_wadl<=o_dcptv(14);
+@@ -2707,7 +2757,7 @@
+ 			CASE o_hmode(2 DOWNTO 0) IS
+ 				WHEN "000"  => -- Nearest
+ 					IF MASK(MASK_NEAREST)='1' THEN
+-						o_ldw<=o_h_poly_pix;
++						o_ldw<=poly_bound(o_h_poly_s);
+ 				 END IF;
+ 				WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
+ 					IF MASK(MASK_BILINEAR)='1' OR
+@@ -2720,7 +2770,7 @@
+ 					END IF;
+ 				WHEN OTHERS => -- PolyPhase
+ 					IF MASK(MASK_POLY)='1' THEN
+-						o_ldw<=o_h_poly_pix;
++						o_ldw<=poly_bound(o_h_poly_s);
+ 					END IF;
+ 			END CASE;
+ 			------------------------------------------------------
+@@ -2774,18 +2824,21 @@
+ 	BEGIN
+ 		IF rising_edge(o_clk) THEN
+ 
++			o_vcpt_pre2_min<=(o_vcpt_pre2=o_vmin);
+ 			IF o_ce='1' THEN
+ 				-- Output pixels count
+-				IF o_hcpt+1<o_htotal THEN
++				IF NOT o_hlast THEN
+ 					o_hcpt<=(o_hcpt+1) MOD 4096;
++					o_hlast<=(o_hcpt+2>=o_htotal);
+ 				ELSE
+ 					o_hcpt<=0;
++					o_hlast<=(1>=o_htotal);
+ 
+ 					IF o_vcpt_sync /= 4095 THEN
+ 						o_vcpt_sync <= o_vcpt_sync+1;
+ 					END IF;
+ 
+-					IF o_vcpt_pre3+1>=o_vtotal THEN
++					IF o_vlast THEN
+ 						o_vcpt_pre3<=0;
+ 					ELSIF o_vrr_sync2 THEN
+ 						o_vcpt_pre3<=o_vsstart;
+@@ -2795,14 +2848,15 @@
+ 					END IF;
+ 
+ 					o_vcpt_pre2<=o_vcpt_pre3;
++					o_vcpt_pre2_min<=(o_vcpt_pre3=o_vmin);
+ 					o_vcpt_pre<=o_vcpt_pre2;
+ 					o_vcpt<=o_vcpt_pre;
+ 				END IF;
+ 
+ 				o_end(0)<=to_std_logic(o_vcpt>=o_vdisp);
+ 				o_dev(0)<=to_std_logic(o_hcpt<o_hdisp AND o_vcpt<o_vdisp);
+-				o_pev(0)<=to_std_logic(o_hcpt>=o_hmin AND o_hcpt<=o_hmax AND
+-											  o_vcpt>=o_vmin AND o_vcpt<=o_vmax);
++				o_pevh<=to_std_logic(o_hcpt>=o_hmin AND o_hcpt<=o_hmax);
++				o_pevv<=to_std_logic(o_vcpt>=o_vmin AND o_vcpt<=o_vmax);
+ 				o_hsv(0)<=to_std_logic(o_hcpt>=o_hsstart AND o_hcpt<o_hsend);
+ 				o_vsv(0)<=to_std_logic((o_vcpt=o_vsstart AND o_hcpt>=o_hsstart) OR
+ 											  (o_vcpt>o_vsstart AND o_vcpt<o_vsend) OR
+@@ -2812,7 +2866,8 @@
+ 				o_hsv(1 TO 11)<=o_hsv(0 TO 10);
+ 				o_vsv(1 TO 11)<=o_vsv(0 TO 10);
+ 				o_dev(1 TO 11)<=o_dev(0 TO 10);
+-				o_pev(1 TO 11)<=o_pev(0 TO 10);
++				o_pev(1)<=o_pevh AND o_pevv;
++				o_pev(2 TO 11)<=o_pev(1 TO 10);
+ 				o_end(1 TO 11)<=o_end(0 TO 10);
+ 
+ 				IF o_run='0' THEN
+@@ -2824,6 +2879,10 @@
+ 				END IF;
+ 			END IF;
+ 
++			-- o_vcpt_pre3 moves only at the end of a line, so this is long
++			-- settled when the next one asks.
++			o_vlast<=(o_vcpt_pre3+1>=o_vtotal);
++
+ 			o_vcpt_sync2<=o_vcpt_sync;
+ 			o_vrr_min<=(o_vcpt_sync2<o_vtotal);
+ 			o_vrr_min2<=o_vrr_min;
+@@ -2850,6 +2909,7 @@
+ 	VSCAL:PROCESS(o_clk) IS
+ 		VARIABLE pixq_v : arr_pix(0 TO 3);
+ 		VARIABLE vlumpix_v : type_pix;
++		VARIABLE vpoly_v : type_pix;
+ 		VARIABLE r1_v, r2_v : natural RANGE 0 TO OHRESH-1;
+ 		VARIABLE fracnn_v : std_logic;
+ 		VARIABLE o_l0_v, o_l1_v, o_l2_v, o_l3_v : type_pix;
+@@ -2911,13 +2971,13 @@
+ 				o_vpix_inner(1 TO 5)<=o_vpix_inner(0 TO 4);
+ 
+ 				-- CYCLE 8
+-				IF to_integer(o_vacpt)>o_ivsize THEN
++				IF o_vacpt_gt THEN
+ 					IF fracnn_v = '0' THEN
+ 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_inner(5), o_vpix_inner(5), o_vpix_inner(5));
+ 					ELSE
+ 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_outer(1), o_vpix_outer(1), o_vpix_outer(1));
+ 					END IF;
+-				ELSIF to_integer(o_vacpt)=o_ivsize THEN
++				ELSIF o_vacpt_eq THEN
+ 					IF fracnn_v = '0' THEN
+ 						o_vpixq_pre<=(o_vpix_outer(0), o_vpix_inner(5), o_vpix_outer(1), o_vpix_outer(1));
+ 					ELSE
+@@ -2980,8 +3040,8 @@
+ 				-- C10 : Apply polyphase
+ 				o_v_poly_t<=poly_calc(o_v_poly_phase,o_vpixq);
+ 
+-				-- C11 : Bound
+-				o_v_poly_pix<=poly_final(o_v_poly_t);
++				-- C11 : Sum. Bound in C12
++				o_v_poly_s<=poly_sum(o_v_poly_t);
+ 
+ 				-- CYCLE 12 -----------------------------------------
+ 				o_hs<=o_hsv(11);
+@@ -2993,12 +3053,13 @@
+ 				o_b<=x"00";
+ 				o_brd<= not o_pev(11);
+ 
++				vpoly_v:=poly_bound(o_v_poly_s);
+ 				CASE o_vmode(2 DOWNTO 0) IS
+ 					WHEN "000" => -- Nearest
+ 						IF MASK(MASK_NEAREST)='1' THEN
+-							o_r<=o_v_poly_pix.r;
+-							o_g<=o_v_poly_pix.g;
+-							o_b<=o_v_poly_pix.b;
++							o_r<=vpoly_v.r;
++							o_g<=vpoly_v.g;
++							o_b<=vpoly_v.b;
+ 						END IF;
+ 					WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
+ 						IF MASK(MASK_BILINEAR)='1' OR
+@@ -3016,9 +3077,9 @@
+ 
+ 					WHEN OTHERS => -- Polyphase
+ 						IF MASK(MASK_POLY)='1' THEN
+-							o_r<=o_v_poly_pix.r;
+-							o_g<=o_v_poly_pix.g;
+-							o_b<=o_v_poly_pix.b;
++							o_r<=vpoly_v.r;
++							o_g<=vpoly_v.g;
++							o_b<=vpoly_v.b;
+ 						END IF;
+ 				END CASE;
+ 

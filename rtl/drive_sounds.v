@@ -84,8 +84,22 @@ wire signed [27:0] mix_l = (volume == 2'd3) ? (acc_l >>> 7) : (volume == 2'd2) ?
 wire signed [27:0] mix_r = (volume == 2'd3) ? (acc_r >>> 7) : (volume == 2'd2) ? (acc_r >>> 8) : (acc_r >>> 9);
 wire signed [27:0] near = prod;
 wire signed [27:0] far  = prod >>> 2;
-wire  [3:0] ins = present & ~known;
-wire  [3:0] ej  = known & ~present;
+
+// The disk-change check, over two clocks: on tick the comparisons and the
+// sample they were made on, a clock later (tick_q) the verdict. Voices 0 and 1
+// are first looked at two clocks after tick, so nothing is heard later.
+reg        tick_q = 0;
+reg  [3:0] pres_q = 0;
+reg        same_q = 0, ins_q = 0, ins0_q = 0, ej_q = 0, ej0_q = 0;
+always @(posedge clk) begin
+	tick_q <= tick & ~reset;
+	pres_q <= present;
+	same_q <= (present == known);
+	ins_q  <= |(present & ~known);
+	ins0_q <= present[0] & ~known[0];
+	ej_q   <= |(known & ~present);
+	ej0_q  <= known[0] & ~present[0];
+end
 
 always @(posedge clk) line_q <= line[v];
 
@@ -199,23 +213,24 @@ always @(posedge clk) begin
 		hold <= HOLD;
 		deb  <= 0;
 	end
-	else if (tick) begin
+	else if (tick_q) begin
 		if (|hold) begin
 			hold  <= hold - 1'd1;
-			known <= present;
+			known <= pres_q;
 		end
-		else if (present == known) deb <= 0;
+		else if (same_q) deb <= 0;
 		else if (deb != DEB) deb <= deb + 1'd1;
 		else begin
-			if (|ins) begin
-				trig[0] <= 1;
-				side[0] <= ~ins[0];
+			// Muted, this is the clock that clears every trigger.
+			if (ins_q) begin
+				trig[0] <= |volume;
+				side[0] <= ~ins0_q;
 			end
-			if (|ej) begin
-				trig[1] <= 1;
-				side[1] <= ~ej[0];
+			if (ej_q) begin
+				trig[1] <= |volume;
+				side[1] <= ~ej0_q;
 			end
-			known <= present;
+			known <= pres_q;
 			deb   <= 0;
 		end
 	end

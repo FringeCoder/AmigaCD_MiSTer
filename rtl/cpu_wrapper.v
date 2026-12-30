@@ -990,9 +990,7 @@ always @(negedge clk, negedge reset) begin
 				now = 1;
 			end
 			else if (c32 & ~wr & ~w32) begin
-				w32_adr <= cpu_addr_m[23:2];
-				w32_hi  <= cpu_dout_p;
-				w32 <= 1;
+				w32 <= 1;            // w32_adr, w32_hi: below
 				now = 1;
 			end
 		end
@@ -1025,12 +1023,7 @@ always @(negedge clk, negedge reset) begin
 							c_lds <= 0;
 							c_long <= chip32_en & ~if_go & ~fmv_rom_a;
 							if (~if_go) begin
-								if_go <= 1;
-								if_l  <= chip32_en & ~fmv_rom_a;
-								if_a  <= cpu_addr_m[23:2];
-								if_a1 <= cpu_addr_m[1];
-								if_x  <= fmv_rom_a & cpu_addr_m[1];
-								if_s  <= fc_p[2];
+								if_go <= 1;    // if_a and the rest: below
 							end
 						end
 						else begin
@@ -1105,6 +1098,25 @@ always @(negedge clk, negedge reset) begin
 					end
 			endcase
 		end
+	end
+end
+
+// What a line fill (if_go) and a held long write (w32) were started with.
+// Nobody reads these unless their flag is up, so they follow the CPU while it
+// is down and stop on the edge that raises it: the same values as loading them
+// on that edge. Loading them there put the whole request decision (register
+// file, PMMU, cpustate, skip_rd) on some 90 clock enables, -0.57 ns at worst.
+always @(negedge clk) begin
+	if (~w32) begin
+		w32_adr <= cpu_addr_m[23:2];
+		w32_hi  <= cpu_dout_p;
+	end
+	if (~if_go) begin
+		if_l  <= chip32_en & ~fmv_rom_a;
+		if_a  <= cpu_addr_m[23:2];
+		if_a1 <= cpu_addr_m[1];
+		if_x  <= fmv_rom_a & cpu_addr_m[1];
+		if_s  <= fc_p[2];
 	end
 end
 

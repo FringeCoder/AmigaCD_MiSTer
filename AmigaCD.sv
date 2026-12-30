@@ -835,6 +835,7 @@ wire [31:0] ss_clut_wr_data;
 // but leaves a flop instead of a gate on freeze's ~145-load net. The proof is
 // rtl/sim/ssown, which checks port_own against the OR on every clock.
 wire        ss_port_own;
+wire        ss_port_own_1;   // a second copy of the register, for the seven ram1 muxes
 
 // Where the Kickstart ROM physically lives in SDRAM, as the CPU port's own
 // word address -- DERIVED, not assumed. Amiga $F80000 goes through
@@ -1083,12 +1084,10 @@ wire [15:0] ram_din;
 wire [15:0] ram_dout_raw  = zram_sel ? ram_dout2  : ram_dout1;
 wire        ram_ready_raw = zram_sel ? ram_ready2 : ram_ready1;
 // What the CPU sees of the read return: cpu_rdgate. While the TG68K runs, a
-// read is acked one clk_114 after the controller acks it and the data is zero
-// until then, so the read data registers reach the TG68K as a two-clock path
-// (AmigaCD.sdc). The cost: a read acked on the clk_114 edge just before a
+// read is acked one clk_114 after the controller acks it, so the read data
+// registers reach the TG68K as a two-clock path (AmigaCD.sdc). The cost: a read acked on the clk_114 edge just before a
 // clk_sys edge -- every cache hit, by the caches' own timing -- is taken one
 // clk_sys later. fx68k (cpucfg[1:0] == 0) sees everything unchanged.
-wire        cpu_tg68k = |cpucfg[1:0];
 wire [15:0] ram_dout;
 wire        ram_ready;
 wire [15:0] ram_dout_hi_cpu;
@@ -1131,7 +1130,6 @@ wire [15:0] ram_din_z  = (fast_last & fast_hdr) ? {ram_din[15:8], 8'hEC} : ram_d
 cpu_rdgate cpu_rdgate
 (
 	.clk        (clk_114),
-	.en         (cpu_tg68k),
 	.cs         (ram_cs),
 	.ready_in   (ram_ready_raw),
 	.ready_l_in (zram_sel & ram_ready2_l),
@@ -1482,13 +1480,13 @@ sdram_ctrl ram1
 	// the state but not the address, would issue the scan's reads against the
 	// CPU's address or the CPU's cycle against the scan's, and both of those
 	// corrupt a running machine rather than merely failing a restore.
-	.cpuWR        (ss_port_own ? ss_sd_wr     : ram_din),
-	.cpuAddr      (ss_port_own ? ss_sd_addr   : {2'b00, ram_addr[22:1]}),
-	.cpuU         (ss_port_own ? ss_sd_uds_n  : ram_uds),
-	.cpuL         (ss_port_own ? ss_sd_lds_n  : ram_lds),
-	.cpustate     (ss_port_own ? ss_sd_state  : cpu_state),
-	.cpuCS        (ss_port_own ? ss_sd_cs     : (~zram_sel & ram_cs)),
-	.cache_inhibit(ss_port_own & ss_sd_cache_inhibit),
+	.cpuWR        (ss_port_own_1 ? ss_sd_wr     : ram_din),
+	.cpuAddr      (ss_port_own_1 ? ss_sd_addr   : {2'b00, ram_addr[22:1]}),
+	.cpuU         (ss_port_own_1 ? ss_sd_uds_n  : ram_uds),
+	.cpuL         (ss_port_own_1 ? ss_sd_lds_n  : ram_lds),
+	.cpustate     (ss_port_own_1 ? ss_sd_state  : cpu_state),
+	.cpuCS        (ss_port_own_1 ? ss_sd_cs     : (~zram_sel & ram_cs)),
+	.cache_inhibit(ss_port_own_1 & ss_sd_cache_inhibit),
 	.cpuRD        (ram_dout1       ),
 	.ramready     (ram_ready1      ),
 
@@ -2963,6 +2961,7 @@ ss_ctrl #(.STATE_W(`SS_STATE_W), .CHIP_WORDS(24'h100000)) savestate
 	.peek_busy(ss_peek_busy),
 	.peek_scan(ss_peek_scan),
 	.port_own(ss_port_own),
+	.port_own_1(ss_port_own_1),
 	.cpu_pc(ss_pc),
 	.pc_snapshot(ss_pc_snapshot),
 	.kick_pair(ss_kick_pair),

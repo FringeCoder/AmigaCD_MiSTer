@@ -76,7 +76,11 @@ always @(posedge clk) begin
 		timeout  <= 1'b0;
 		frames   <= 8'd0;
 	end
-	else if (!freeze && !timeout) begin
+	// freeze up means quiet was seen, so quiesced follows even if it was not
+	// loaded on the same edge: quiet comes from clk_sys logic that need not have
+	// settled, and two registers looking at it can take it a clock apart.
+	else if (freeze) quiesced <= 1'b1;
+	else if (!timeout) begin
 		if (quiet) begin
 			quiesced <= 1'b1;
 		end
