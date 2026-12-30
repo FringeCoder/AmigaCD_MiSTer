@@ -1256,6 +1256,15 @@ jobs:
           vvp tb | tee out.log
           grep -q "RUN: PASS" out.log
 
+      # An IPF/SCP image must not mix the two disk sides (upstream #316).
+      - name: Floppy side change on a flux image
+        run: |
+          set -euo pipefail
+          cd rtl/sim/floppy
+          iverilog -g2012 -o tb_side -I ../.. ../../paula_floppy.v ../../MiSTerFloppy*.v ../../paula_floppy_fifo.v tb_floppy_side.sv
+          vvp tb_side | tee out_side.log
+          grep -q "RUN: PASS" out_side.log
+
       # TG68KdotC_Kernel's savestate restore. VHDL, so GHDL rather than Icarus.
       # The bench boots the kernel from reset vectors, freezes it at 80
       # successive clocks across one pass of a test program, restores the whole
